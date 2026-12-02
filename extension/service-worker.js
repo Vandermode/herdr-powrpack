@@ -7,9 +7,6 @@ let messageQueue = Promise.resolve();
 let managedWindowId;
 const groups = new Map();
 const lastActiveTabs = new Map();
-// The space in front, as the last `focused` message said. A group made for it
-// opens instead of starting folded.
-let focusedKey;
 
 function workspaceKey(sessionId, workspaceId) {
 	return `${sessionId || 'default'}\u001f${workspaceId}`;
@@ -158,11 +155,7 @@ const GROUP_COLORS = new Set([
 	"grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange",
 ]);
 
-// The group of a space, or undefined when it has none yet. A group is made only
-// around a page (`firstTabId`): Chromium cannot hold an empty group, and making
-// one for every space meant an empty tab for every space, 26 of 27 tabs on the
-// live strip. Given a tab, the tab is also put into the group that exists.
-async function ensureGroup(sessionId, workspaceId, label, color, firstTabId) {
+async function ensureGroup(sessionId, workspaceId, label, color) {
 	const key = workspaceKey(sessionId, workspaceId);
 	// Empty when the caller knows the workspace id but not its label, which is
 	// what `open_url` sends on purpose. Falling back to the id here gave that
@@ -194,12 +187,11 @@ async function ensureGroup(sessionId, workspaceId, label, color, firstTabId) {
 			console.warn(`Browsr: new group for ${JSON.stringify(key)} beside ${JSON.stringify(owners)}`);
 		}
 	}
-	if (!group && firstTabId == null) return undefined;
 	if (!group) {
-		const groupId = await chrome.tabs.group({ tabIds: [firstTabId] });
+		const win = await getManagedWindow();
+		const tab = await chrome.tabs.create({ windowId: win.id, active: false });
+		const groupId = await chrome.tabs.group({ tabIds: [tab.id] });
 		group = await chrome.tabGroups.get(groupId);
-	} else if (firstTabId != null) {
-		await chrome.tabs.group({ groupId: group.id, tabIds: [firstTabId] });
 	}
 	groups.set(key, group.id);
 	if (title) await mergeUnownedGroups(group, title);
@@ -214,7 +206,7 @@ async function ensureGroup(sessionId, workspaceId, label, color, firstTabId) {
 	// list of projects. Only when it has said: a project nobody painted keeps
 	// whatever Chromium gave it, which is better than everything turning grey.
 	if (color && GROUP_COLORS.has(color)) update.color = color;
-	if (isNew) update.collapsed = key !== focusedKey;
+	if (isNew) update.collapsed = true;
 	await chrome.tabGroups.update(group.id, update);
 	await saveState();
 	return group;
@@ -251,18 +243,16 @@ async function dropUnusedTabs(groupId, replacementId) {
 	const unused = tabs.filter(tab => isUnusedTab(tab) && tab.id !== replacementId);
 	if (!unused.length) return;
 	const onScreen = unused.find(tab => tab.active);
-	let going = unused;
-	if (unused.length === tabs.length) {
-		// Nothing but empty tabs: the group has no reason to exist any more,
-		// unless these are the last tabs of the window, which would close it.
-		const windowTabs = await chrome.tabs.query({ windowId: tabs[0].windowId });
-		if (windowTabs.length === tabs.length) going = unused.slice(1);
-	} else if (onScreen && replacementId == null) {
-		going = unused.filter(tab => tab !== onScreen);
-	}
+	// With nothing but empty tabs, one of them is still the group itself:
+	// the one on screen if any, else the first. Two groups made for one space
+	// and merged by title each brought their own, which is how every group
+	// on the strip came to hold two.
+	let keep = unused.length === tabs.length ? (onScreen || unused[0]) : null;
+	if (!keep && onScreen && replacementId == null) keep = onScreen;
+	const going = unused.filter(tab => tab !== keep);
 	if (!going.length) return;
 	try {
-		if (onScreen && going.includes(onScreen) && replacementId != null) {
+		if (onScreen && !keep && replacementId != null) {
 			await chrome.tabs.update(replacementId, { active: true });
 		}
 		await chrome.tabs.remove(going.map(tab => tab.id));
@@ -292,7 +282,7 @@ async function syncWorkspaceSet(message) {
 		wanted.add(workspaceKey(message.session_id, workspace.workspace_id));
 		const group = await ensureGroup(message.session_id, workspace.workspace_id,
 			workspace.label, workspace.color);
-		if (group) await dropUnusedTabs(group.id);
+		await dropUnusedTabs(group.id);
 	}
 	// An empty answer is not a claim that Herdr has no workspaces, it is Herdr
 	// failing to answer, and acting on it would wipe the strip.
@@ -323,9 +313,8 @@ async function syncWorkspaceSet(message) {
 
 async function activateWorkspace(workspaceId, label, sessionId, mark, rest, fold = true) {
 	const key = workspaceKey(sessionId, workspaceId);
-	focusedKey = key;
 	const group = await ensureGroup(sessionId, workspaceId, label);
-	const tabs = group ? await chrome.tabs.query({ groupId: group.id }) : [];
+	const tabs = await chrome.tabs.query({ groupId: group.id });
 	const remembered = lastActiveTabs.get(key);
 	// A page before an empty tab when nothing is remembered, which is the case
 	// for every space right after the browser starts.
@@ -360,12 +349,12 @@ async function activateWorkspace(workspaceId, label, sessionId, mark, rest, fold
 async function openLocalUrl(message) {
 	if (!isLocalUrl(message.url)) throw new Error('Only localhost URLs are routed');
 	const key = workspaceKey(message.session_id, message.workspace_id);
-	let group = await ensureGroup(
+	const group = await ensureGroup(
 		message.session_id,
 		message.workspace_id,
 		message.workspace_label
 	);
-	const tabs = group ? await chrome.tabs.query({ groupId: group.id }) : [];
+	const tabs = await chrome.tabs.query({ groupId: group.id });
 	let tab = tabs.find(item => item.id === lastActiveTabs.get(key) && isLocalUrl(item.url));
 	if (!tab) tab = tabs.find(item => isLocalUrl(item.url));
 	// `focus: false` has to cover the tab as well as the window. Activating the tab
@@ -377,10 +366,8 @@ async function openLocalUrl(message) {
 	} else {
 		const win = await getManagedWindow();
 		tab = await chrome.tabs.create({ windowId: win.id, url: message.url, active: activate });
-		group = await ensureGroup(message.session_id, message.workspace_id,
-			message.workspace_label, undefined, tab.id);
+		await chrome.tabs.group({ groupId: group.id, tabIds: [tab.id] });
 		await dropUnusedTabs(group.id, tab.id);
-		if (!activate) await showInSpaceInFront(key, tab);
 	}
 	lastActiveTabs.set(key, tab.id);
 	// Expanding the group is visible too: with another workspace active this one is
@@ -392,19 +379,6 @@ async function openLocalUrl(message) {
 		await chrome.windows.update((await getManagedWindow()).id, { focused: true });
 	}
 	await saveState();
-}
-
-// A background page for the space in front, while the window shows only an
-// empty tab, is the page the person is waiting for: show it there. Anything
-// else on screen stays where it is.
-async function showInSpaceInFront(key, tab) {
-	if (key !== focusedKey) return;
-	const inWindow = await chrome.tabs.query({ windowId: tab.windowId });
-	const onScreen = inWindow.find(item => item.active);
-	if (onScreen && onScreen.id !== tab.id && !isUnusedTab(onScreen)) return;
-	try {
-		await chrome.tabs.update(tab.id, { active: true });
-	} catch {}
 }
 
 // What may be opened by `open_tab`: web pages and about:blank. Never chrome://,
@@ -426,20 +400,18 @@ function isOpenableUrl(raw) {
 // windows.update, no tab activation, no expanding of a collapsed group.
 async function openTab(message) {
 	if (!isOpenableUrl(message.url)) throw new Error('Only http(s) and about:blank tabs can be opened');
+	const group = await ensureGroup(message.session_id, message.workspace_id, message.workspace_label);
 	const win = await getManagedWindow();
 	// In the background unless asked otherwise. An agent's tab must never
 	// take the user's place in the strip; a link the user clicked in Herdr is
 	// the page they want to look at, so it comes to the front.
 	const show = message.focus === true;
 	const tab = await chrome.tabs.create({ windowId: win.id, url: message.url, active: show });
-	const group = await ensureGroup(message.session_id, message.workspace_id,
-		message.workspace_label, undefined, tab.id);
+	await chrome.tabs.group({ groupId: group.id, tabIds: [tab.id] });
 	await dropUnusedTabs(group.id, tab.id);
-	const key = workspaceKey(message.session_id, message.workspace_id);
-	if (!show) await showInSpaceInFront(key, tab);
 	// The agent's page is the one shown on arriving at this space, instead of
 	// whichever tab happens to be first in the group.
-	lastActiveTabs.set(key, tab.id);
+	lastActiveTabs.set(workspaceKey(message.session_id, message.workspace_id), tab.id);
 	if (show) {
 		await chrome.tabGroups.update(group.id, { collapsed: false });
 		await chrome.windows.update(win.id, { focused: true });
