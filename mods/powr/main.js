@@ -549,20 +549,11 @@ export default class Powr extends View {
     if (strip.windows && strip.windows !== 1) {
       return line(`${strip.windows} browser windows. Click Resync to fix it.`, "Resync");
     }
-    // By name, never by how many. Counting said "one per project" while
-    // four projects had no group at all and three strangers sat in the
-    // strip making up the difference — so the panel reported everything
-    // fine, the repair button stayed hidden, and switching to any of those
-    // four moved nothing, with nothing on screen admitting why.
+    // By name, never by how many. A space gets its group with its first
+    // page, so a space without one is normal; a group no space owns is not.
     const wanted = this.status.workspaces ?? [];
     const titles = (strip.groups ?? []).map((group) => group.title).filter(Boolean);
-    const missing = wanted.filter((name) => !titles.includes(name));
     const extra = titles.filter((name) => !wanted.includes(name));
-    if (missing.length) {
-      return line(missing.length === 1
-        ? `${missing[0]} has no tab group. Click Resync to fix it.`
-        : `${missing.length} spaces have no tab group. Click Resync to fix it.`, "Resync");
-    }
     if (extra.length) {
       return line(extra.length === 1
         ? `Leftover tab group: ${extra[0]}. Click Resync to fix it.`
