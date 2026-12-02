@@ -216,17 +216,30 @@ async function closeWorkspaceGroup(key) {
 // on the live strip were these) and was the tab shown on switching to a space,
 // with the agent's page waiting behind it. Once the group holds anything else
 // it goes. A tab still on the new-tab page is one nobody used; `pendingUrl`
-// covers a tab that has only just been sent somewhere. The tab on screen stays:
-// removing it would change what the person is looking at.
+// covers a tab that has only just been sent somewhere.
+//
+// When the empty tab is the one on screen (the space in front, typically right
+// after the browser started), the page just opened takes its place there:
+// that is the page the person came to see. Without a page to put there (a
+// sync), the tab on screen stays, so what they are looking at never changes
+// by itself.
 function isUnusedTab(tab) {
 	return (tab.pendingUrl || tab.url) === 'chrome://newtab/';
 }
 
-async function dropUnusedTabs(groupId) {
+async function dropUnusedTabs(groupId, replacementId) {
 	const tabs = await chrome.tabs.query({ groupId });
-	const unused = tabs.filter(tab => isUnusedTab(tab) && !tab.active);
+	const unused = tabs.filter(tab => isUnusedTab(tab) && tab.id !== replacementId);
 	if (!unused.length || unused.length === tabs.length) return;
+	const onScreen = unused.find(tab => tab.active);
+	if (onScreen && replacementId == null) {
+		unused.splice(unused.indexOf(onScreen), 1);
+		if (!unused.length) return;
+	}
 	try {
+		if (onScreen && replacementId != null) {
+			await chrome.tabs.update(replacementId, { active: true });
+		}
 		await chrome.tabs.remove(unused.map(tab => tab.id));
 	} catch {}
 }
@@ -288,7 +301,10 @@ async function activateWorkspace(workspaceId, label, sessionId, mark, rest, fold
 	const group = await ensureGroup(sessionId, workspaceId, label);
 	const tabs = await chrome.tabs.query({ groupId: group.id });
 	const remembered = lastActiveTabs.get(key);
-	const tab = tabs.find(item => item.id === remembered) || tabs[0];
+	// A page before an empty tab when nothing is remembered, which is the case
+	// for every space right after the browser starts.
+	const tab = tabs.find(item => item.id === remembered)
+		|| tabs.find(item => !isUnusedTab(item)) || tabs[0];
 	if (tab) {
 		await chrome.tabs.update(tab.id, { active: true });
 		lastActiveTabs.set(key, tab.id);
@@ -336,7 +352,7 @@ async function openLocalUrl(message) {
 		const win = await getManagedWindow();
 		tab = await chrome.tabs.create({ windowId: win.id, url: message.url, active: activate });
 		await chrome.tabs.group({ groupId: group.id, tabIds: [tab.id] });
-		await dropUnusedTabs(group.id);
+		await dropUnusedTabs(group.id, tab.id);
 	}
 	lastActiveTabs.set(key, tab.id);
 	// Expanding the group is visible too: with another workspace active this one is
@@ -377,7 +393,7 @@ async function openTab(message) {
 	const show = message.focus === true;
 	const tab = await chrome.tabs.create({ windowId: win.id, url: message.url, active: show });
 	await chrome.tabs.group({ groupId: group.id, tabIds: [tab.id] });
-	await dropUnusedTabs(group.id);
+	await dropUnusedTabs(group.id, tab.id);
 	// The agent's page is the one shown on arriving at this space, instead of
 	// whichever tab happens to be first in the group.
 	lastActiveTabs.set(workspaceKey(message.session_id, message.workspace_id), tab.id);

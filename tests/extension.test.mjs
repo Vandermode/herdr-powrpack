@@ -537,18 +537,58 @@ test('an agent page takes the place of the empty tab its group was made with', a
 	assert.deepEqual(left.map(tab => tab.url), ['about:blank#browsr-abc']);
 });
 
-test('the empty tab stays while it is the one on screen', async () => {
-	const harness = await boot({ windows: [1] });
-	await harness.deliver(created('w1R', 'web'));
-	const group = harness.state.groups.find(item => item.title === 'web');
-	const placeholder = harness.state.tabs.find(tab => tab.groupId === group.id);
-	placeholder.active = true;
+test('a page opened while the empty tab is on screen takes its place', async () => {
+	// What reef:TR-02 hit right after a restart: the empty tab was the active
+	// one of the space in front, and the page went in behind it.
+	for (const message of [
+		{ type: 'open_tab', url: 'https://example.com/' },
+		{ type: 'open_url', url: 'http://localhost:3002/#project/what-connects', focus: false },
+	]) {
+		const harness = await boot({ windows: [1] });
+		await harness.deliver(created('w1R', 'web'));
+		const group = harness.state.groups.find(item => item.title === 'web');
+		harness.state.tabs.find(tab => tab.groupId === group.id).active = true;
 
-	await harness.deliver({
-		type: 'open_tab', session_id: SESSION, workspace_id: 'w1R', url: 'https://example.com/',
+		await harness.deliver({ session_id: SESSION, workspace_id: 'w1R', ...message });
+
+		const left = harness.state.tabs.filter(tab => tab.groupId === group.id);
+		assert.deepEqual(left.map(tab => [tab.url, tab.active]), [[message.url, true]], message.type);
+	}
+});
+
+test('a sync leaves the empty tab that is on screen', async () => {
+	const harness = await boot({
+		windows: [1],
+		tabs: [
+			{ id: 50, windowId: 1, groupId: 500, active: true },
+			{ id: 51, windowId: 1, groupId: 500, url: 'https://example.com/' },
+		],
+		groups: [{ id: 500, windowId: 1, title: 'web' }],
 	});
 
-	assert.equal(harness.state.tabs.filter(tab => tab.groupId === group.id).length, 2);
+	await harness.deliver({
+		type: 'workspace_set', session_id: SESSION,
+		workspaces: [{ workspace_id: 'w1R', label: 'web' }],
+	});
+
+	assert.deepEqual(harness.state.tabs.map(tab => tab.id).sort(), [50, 51]);
+});
+
+test('switching to a space shows a page, not the empty tab, when nothing is remembered', async () => {
+	const harness = await boot({
+		windows: [1],
+		tabs: [
+			{ id: 50, windowId: 1, groupId: 500, active: true },
+			{ id: 51, windowId: 1, groupId: 500, url: 'https://example.com/' },
+		],
+		groups: [{ id: 500, windowId: 1, title: 'web' }],
+	});
+
+	await harness.deliver({
+		type: 'workspace', event: 'focused', session_id: SESSION, workspace_id: 'w1R', label: 'web',
+	});
+
+	assert.equal(harness.state.tabs.find(tab => tab.id === 51).active, true);
 });
 
 test('a page an agent opened is what you see when you switch to its space', async () => {
