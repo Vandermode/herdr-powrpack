@@ -176,6 +176,17 @@ async function ensureGroup(sessionId, workspaceId, label, color) {
 	let group = await validGroup(key);
 	if (!group && title) group = await findUnownedGroupByTitle(title);
 	const isNew = !group;
+	if (!group && title) {
+		// Left in the browser log (chromium.log) on purpose: a second group
+		// for a space that already has one is how the strip doubled after a
+		// restart, and what made it is not yet known.
+		const sameTitle = await chrome.tabGroups.query({ title });
+		if (sameTitle.length) {
+			const owners = sameTitle.map(item =>
+				[...groups].find(([, id]) => id === item.id)?.[0] || 'nobody');
+			console.warn(`Browsr: new group for ${JSON.stringify(key)} beside ${JSON.stringify(owners)}`);
+		}
+	}
 	if (!group) {
 		const win = await getManagedWindow();
 		const tab = await chrome.tabs.create({ windowId: win.id, active: false });
@@ -230,17 +241,21 @@ function isUnusedTab(tab) {
 async function dropUnusedTabs(groupId, replacementId) {
 	const tabs = await chrome.tabs.query({ groupId });
 	const unused = tabs.filter(tab => isUnusedTab(tab) && tab.id !== replacementId);
-	if (!unused.length || unused.length === tabs.length) return;
+	if (!unused.length) return;
 	const onScreen = unused.find(tab => tab.active);
-	if (onScreen && replacementId == null) {
-		unused.splice(unused.indexOf(onScreen), 1);
-		if (!unused.length) return;
-	}
+	// With nothing but empty tabs, one of them is still the group itself:
+	// the one on screen if any, else the first. Two groups made for one space
+	// and merged by title each brought their own, which is how every group
+	// on the strip came to hold two.
+	let keep = unused.length === tabs.length ? (onScreen || unused[0]) : null;
+	if (!keep && onScreen && replacementId == null) keep = onScreen;
+	const going = unused.filter(tab => tab !== keep);
+	if (!going.length) return;
 	try {
-		if (onScreen && replacementId != null) {
+		if (onScreen && !keep && replacementId != null) {
 			await chrome.tabs.update(replacementId, { active: true });
 		}
-		await chrome.tabs.remove(unused.map(tab => tab.id));
+		await chrome.tabs.remove(going.map(tab => tab.id));
 	} catch {}
 }
 

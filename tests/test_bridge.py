@@ -110,6 +110,25 @@ class BridgeTests(unittest.TestCase):
         # protocol: the two must never be mistaken for one another.
         self.assertNotEqual(bridge.DEVTOOLS_PORT, 9222)
 
+    def test_the_browser_is_told_which_herdr_it_belongs_to(self):
+        """Its helper process inherits the browser's environment and nothing
+        else. Started from the panel, that environment said nothing about
+        Herdr, so the helper guessed, and with an old server still answering
+        it followed that one: a second set of groups under another name.
+        """
+        seen = {}
+
+        def fake_popen(argv, **kwargs):
+            seen["env"] = kwargs.get("env")
+
+        with sandboxed_state(), \
+                patch.dict(os.environ, {}, clear=True), \
+                patch.object(bridge, "HOST_OVERRIDE", "app"), \
+                patch.object(bridge.subprocess, "Popen", fake_popen):
+            bridge.spawn_browser("/usr/bin/chromium")
+
+        self.assertEqual(seen["env"].get("HERDR_APP_HOME"), str(bridge.app_home()))
+
     def test_switching_workspace_carries_the_whole_list(self):
         """The strip has to be able to come back from a dropped event.
 

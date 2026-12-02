@@ -1836,6 +1836,14 @@ def spawn_browser(chromium):
     except OSError as error:
         print(f"Browsr could not keep the previous browser log: {error}", file=sys.stderr)
     log = (STATE_DIR / "chromium.log").open("wb", buffering=0)
+    # The extension's helper is started by Chromium and inherits its
+    # environment, nothing more. Launched from the panel, that environment
+    # says nothing about which Herdr this is, and the helper's guess follows
+    # any older Herdr server still answering on this machine: a second set of
+    # groups under another name. Saying it here leaves nothing to guess.
+    env = dict(os.environ)
+    if herdr_host() == "app":
+        env["HERDR_APP_HOME"] = str(app_home())
     subprocess.Popen([
         chromium,
         f"--user-data-dir={PROFILE_DIR}",
@@ -1856,7 +1864,7 @@ def spawn_browser(chromium):
         "--new-window",
         "chrome://newtab/",
         "--enable-logging=stderr",
-    ], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    ], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, env=env)
     log.close()
 
 

@@ -625,3 +625,44 @@ test('a sync clears the empty tabs left in groups that already hold a page', asy
 
 	assert.deepEqual(harness.state.tabs.map(tab => tab.id).sort(), [51, 60]);
 });
+
+// The live strip after the 21:23 restart: every group held two empty tabs,
+// each from a group made for the same space and then merged by title.
+test('a group never keeps more than one empty tab', async () => {
+	const harness = await boot({
+		windows: [1],
+		tabs: [
+			{ id: 50, windowId: 1, groupId: 500 },
+			{ id: 51, windowId: 1, groupId: 500 },
+			{ id: 60, windowId: 1, groupId: 600, active: true },
+			{ id: 61, windowId: 1, groupId: 600 },
+		],
+		groups: [{ id: 500, windowId: 1, title: 'web' }, { id: 600, windowId: 1, title: 'api' }],
+	});
+
+	await harness.deliver({
+		type: 'workspace_set', session_id: SESSION,
+		workspaces: [{ workspace_id: 'w1R', label: 'web' }, { workspace_id: 'w2R', label: 'api' }],
+	});
+
+	assert.deepEqual(harness.state.tabs.map(tab => tab.id).sort(), [50, 60]);
+});
+
+test('merging two groups of one space leaves one empty tab, not two', async () => {
+	// An unowned group with the same title is merged into the space's own one.
+	const harness = await boot({
+		windows: [1],
+		tabs: [{ id: 70, windowId: 1, groupId: 700 }],
+		groups: [{ id: 700, windowId: 1, title: 'web' }],
+	});
+	await harness.deliver({
+		type: 'open_url', session_id: SESSION, workspace_id: 'w1R', url: 'http://localhost:3000/', focus: false,
+	});
+	await harness.deliver({
+		type: 'workspace_set', session_id: SESSION, workspaces: [{ workspace_id: 'w1R', label: 'web' }],
+	});
+
+	const unused = harness.state.tabs.filter(tab => tab.url === 'chrome://newtab/');
+	assert.equal(unused.length, 0);
+	assert.equal(harness.state.groups.length, 1);
+});
