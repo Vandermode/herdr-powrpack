@@ -104,9 +104,7 @@ def render(status, note="", width=80):
         suffix = "" if windows == 1 else "  <- there should be one"
         lines.append(f"  Windows        {windows}{suffix}")
         lines.append("")
-        # A space gets its group with its first page, so a space without
-        # one is normal. Only a group no space owns is out of place.
-        if surplus:
+        if surplus or missing:
             lines.append(
                 f"  Strip does NOT match Herdr "
                 f"({len(strip.get('groups', []))} groups, {len(workspaces)} workspaces)"
@@ -121,7 +119,7 @@ def render(status, note="", width=80):
                 shown.remove(title)
             lines.append(f"    {title:<22} {tab_count(group.get('tabs', 0)):<8} {mark}")
         for label in missing:
-            lines.append(f"    {label:<22} {'':<8} no pages yet")
+            lines.append(f"    {label:<22} {'':<8} no group")
 
     lines.append("")
     if note:

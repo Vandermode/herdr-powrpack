@@ -28,14 +28,6 @@ async function boot(model) {
 	return harness;
 }
 
-// Groups are made around a page, so a space gets one when a page opens there.
-function withPage(workspaceId, label) {
-	return {
-		type: 'open_tab', session_id: SESSION, workspace_id: workspaceId,
-		workspace_label: label, url: `https://example.com/${workspaceId}`,
-	};
-}
-
 function created(workspaceId, label) {
 	return { type: 'workspace', event: 'created', session_id: SESSION, workspace_id: workspaceId, label };
 }
@@ -56,7 +48,7 @@ test('a workspace that already owns a group in another window is not given a sec
 		},
 	});
 
-	await harness.deliver(withPage('w16', 'api'));
+	await harness.deliver(created('w16', 'api'));
 
 	assert.deepEqual(harness.strip().map(({ title, windowId, tabs }) => ({ title, windowId, tabs })), [{ title: "api", windowId: 2, tabs: 1 }]);
 });
@@ -65,9 +57,9 @@ test('syncing the same workspaces twice leaves the strip unchanged', async () =>
 	const harness = await boot({ windows: [1] });
 
 	for (const round of [1, 2]) {
-		await harness.deliver(withPage('w16', 'api'));
-		await harness.deliver(withPage('w1M', 'docs-site'));
-		await harness.deliver(withPage('w1R', 'web'));
+		await harness.deliver(created('w16', 'api'));
+		await harness.deliver(created('w1M', 'docs-site'));
+		await harness.deliver(created('w1R', 'web'));
 		assert.equal(harness.strip().length, 3, `round ${round} changed the strip`);
 	}
 
@@ -80,8 +72,8 @@ test('syncing the same workspaces twice leaves the strip unchanged', async () =>
 test('two workspaces sharing a label keep one group each', async () => {
 	const harness = await boot({ windows: [1] });
 
-	await harness.deliver(withPage('w16', 'api'));
-	await harness.deliver(withPage('w22', 'api'));
+	await harness.deliver(created('w16', 'api'));
+	await harness.deliver(created('w22', 'api'));
 
 	assert.deepEqual(
 		harness.strip().map(group => group.title),
@@ -91,8 +83,8 @@ test('two workspaces sharing a label keep one group each', async () => {
 
 test('closing a workspace closes its group', async () => {
 	const harness = await boot({ windows: [1] });
-	await harness.deliver(withPage('w16', 'api'));
-	await harness.deliver(withPage('w1M', 'docs-site'));
+	await harness.deliver(created('w16', 'api'));
+	await harness.deliver(created('w1M', 'docs-site'));
 
 	await harness.deliver({
 		type: 'workspace',
@@ -110,7 +102,7 @@ test('closing a workspace closes its group', async () => {
 
 test('opening a page from an agent does not rename the group', async () => {
 	const harness = await boot({ windows: [1] });
-	await harness.deliver(withPage('w1R', 'web'));
+	await harness.deliver(created('w1R', 'web'));
 
 	// The agent shell knows the workspace id and nothing else.
 	await harness.deliver({
@@ -125,14 +117,6 @@ test('opening a page from an agent does not rename the group', async () => {
 	assert.ok(harness.state.tabs.some(tab => tab.url === 'http://localhost:5173/'));
 });
 
-/** Spaces that each have a page open, then the list that names them. */
-async function withPages(harness, session, ...pairs) {
-	for (const [workspace_id, label] of pairs) {
-		await harness.deliver({ ...withPage(workspace_id, label), session_id: session });
-	}
-	return harness.deliver(workspaceSet(session, ...pairs));
-}
-
 function workspaceSet(session, ...pairs) {
 	return {
 		type: 'workspace_set',
@@ -145,7 +129,7 @@ test('a sync takes away the group of a workspace Herdr no longer has', async () 
 	// The event that would have closed it arrived while the bridge was down and
 	// is never resent, so only the full list can put this right.
 	const harness = await boot({ windows: [1] });
-	await withPages(harness, SESSION, ['w16', 'api'], ['w1R', 'web'], ['w9', 'tmp']);
+	await harness.deliver(workspaceSet(SESSION, ['w16', 'api'], ['w1R', 'web'], ['w9', 'tmp']));
 	assert.equal(harness.strip().length, 3);
 
 	await harness.deliver(workspaceSet(SESSION, ['w16', 'api'], ['w1R', 'web']));
@@ -156,8 +140,8 @@ test('a sync takes away the group of a workspace Herdr no longer has', async () 
 test('a sync leaves another Herdr session alone', async () => {
 	const other = '/home/tester/.config/herdr/other.sock';
 	const harness = await boot({ windows: [1] });
-	await withPages(harness, other, ['w1', 'their-app']);
-	await withPages(harness, SESSION, ['w16', 'api']);
+	await harness.deliver(workspaceSet(other, ['w1', 'their-app']));
+	await harness.deliver(workspaceSet(SESSION, ['w16', 'api']));
 
 	await harness.deliver(workspaceSet(SESSION, ['w16', 'api']));
 
@@ -167,7 +151,7 @@ test('a sync leaves another Herdr session alone', async () => {
 test('a sync that lists nothing takes nothing away', async () => {
 	// Herdr failing to answer must not read as "the user has no workspaces".
 	const harness = await boot({ windows: [1] });
-	await withPages(harness, SESSION, ['w16', 'api']);
+	await harness.deliver(workspaceSet(SESSION, ['w16', 'api']));
 
 	await harness.deliver(workspaceSet(SESSION));
 
@@ -178,7 +162,7 @@ test('the extension can describe the strip it is showing', async () => {
 	// Nothing outside the extension can see tab groups, so a panel that reports
 	// on Browsr has to be able to ask it.
 	const harness = await boot({ windows: [1] });
-	await withPages(harness, SESSION, ['w16', 'api'], ['w1R', 'web']);
+	await harness.deliver(workspaceSet(SESSION, ['w16', 'api'], ['w1R', 'web']));
 
 	const answer = await harness.deliver({ type: 'status', session_id: SESSION });
 
@@ -197,7 +181,7 @@ test('refreshing the list does not collapse the group the user is in', async () 
 	// workspace was closed, because the active one had not changed and so
 	// nothing expanded it again.
 	const harness = await boot({ windows: [1] });
-	await withPages(harness, SESSION, ['w16', 'api'], ['w1R', 'web']);
+	await harness.deliver(workspaceSet(SESSION, ['w16', 'api'], ['w1R', 'web']));
 	await harness.deliver({
 		type: 'workspace', event: 'focused', session_id: SESSION,
 		workspace_id: 'w16', label: 'api',
@@ -210,21 +194,10 @@ test('refreshing the list does not collapse the group the user is in', async () 
 	assert.deepEqual(open(), ['api'], 'the refresh closed the group in front');
 });
 
-test('a list of spaces makes no groups, so no empty tabs', async () => {
+test('a group made for a new workspace starts collapsed', async () => {
 	const harness = await boot({ windows: [1] });
-	await harness.deliver(workspaceSet(SESSION, ['w16', 'api'], ['w1R', 'web']));
-	assert.deepEqual(harness.strip(), []);
-	assert.equal(harness.state.tabs.length, 0);
-});
-
-test('a group starts folded, unless its space is the one in front', async () => {
-	const harness = await boot({ windows: [1] });
-	await harness.deliver({
-		type: 'workspace', event: 'focused', session_id: SESSION, workspace_id: 'w1R', label: 'web',
-	});
-	await harness.deliver(withPage('w16', 'api'));
-	await harness.deliver(withPage('w1R', 'web'));
-	assert.deepEqual(harness.state.groups.map(g => [g.title, g.collapsed]), [['api', true], ['web', false]]);
+	await harness.deliver(workspaceSet(SESSION, ['w16', 'api']));
+	assert.deepEqual(harness.state.groups.map(g => g.collapsed), [true]);
 });
 
 test('group ids left over from a previous browser run are dropped, not carried', async () => {
@@ -239,7 +212,7 @@ test('group ids left over from a previous browser run are dropped, not carried',
 		},
 	});
 
-	await harness.deliver(withPage('w16', 'api'));
+	await harness.deliver(created('w16', 'api'));
 
 	const stored = harness.state.storage.herdrBrowserState;
 	assert.equal(harness.strip().length, 1);
@@ -299,7 +272,7 @@ test('a page opened without a label does not swallow a group named after the id'
 
 test('open_tab makes a background tab in the workspace group and never touches the window', async () => {
 	const harness = await boot({ windows: [1] });
-	await harness.deliver(withPage('w1R', 'web'));
+	await harness.deliver(created('w1R', 'web'));
 	const windowUpdates = [];
 	const originalUpdate = harness.chrome.windows.update;
 	harness.chrome.windows.update = async (...args) => {
@@ -334,7 +307,7 @@ test('open_tab makes a background tab in the workspace group and never touches t
 
 test('open_tab asked to focus brings the tab and its group to the front', async () => {
 	const harness = await boot({ windows: [1] });
-	await harness.deliver(withPage('w1R', 'web'));
+	await harness.deliver(created('w1R', 'web'));
 	const group = harness.state.groups.find(item => item.title === 'web');
 	group.collapsed = true;
 
@@ -355,7 +328,7 @@ test('open_tab asked to focus brings the tab and its group to the front', async 
 
 test('open_tab refuses addresses that are not web pages', async () => {
 	const harness = await boot({ windows: [1] });
-	await harness.deliver(withPage('w1R', 'web'));
+	await harness.deliver(created('w1R', 'web'));
 	for (const url of ['chrome://settings', 'file:///etc/passwd', 'javascript:alert(1)']) {
 		const reply = await harness.deliver({ type: 'open_tab', session_id: SESSION, workspace_id: 'w1R', url });
 		assert.equal(reply.ok, false, url);
@@ -404,8 +377,8 @@ test('a taken-over group with no project here is closed, not left behind', async
 	const harness = await boot({
 		windows: [1],
 		tabs: [
-			{ id: 80, windowId: 1, groupId: 800, url: 'https://example.com/a' },
-			{ id: 81, windowId: 1, groupId: 801, url: 'https://example.com/b' },
+			{ id: 80, windowId: 1, groupId: 800 },
+			{ id: 81, windowId: 1, groupId: 801 },
 		],
 		groups: [
 			{ id: 800, windowId: 1, title: 'api' },
@@ -463,8 +436,6 @@ test('every group is the one quiet colour, and nothing else is accepted', async 
 	// list of projects already says. Chromium takes nine names and throws on
 	// anything else, so the guard is worth having even with one colour.
 	const harness = await boot({ windows: [1] });
-	await harness.deliver(withPage('sp1', 'api'));
-	await harness.deliver(withPage('sp2', 'notes'));
 	await harness.deliver({
 		type: 'workspace_set',
 		session_id: SESSION,
@@ -484,7 +455,7 @@ test('switching marks the group you moved to and clears the one you left', async
 	// Both colours come from Herdr with the switch; the extension decides
 	// nothing, so the mark cannot survive on a group you have left.
 	const harness = await boot({ windows: [1] });
-	await withPages(harness, SESSION, ['w16', 'api'], ['w1R', 'web']);
+	await harness.deliver(workspaceSet(SESSION, ['w16', 'api'], ['w1R', 'web']));
 	const wear = title => harness.strip().find(g => g.title === title).color;
 
 	await harness.deliver({
@@ -506,7 +477,7 @@ test('a switch that names no colour only collapses, as it always did', async () 
 	// An older bridge sends neither, and a colour Chromium does not know
 	// would throw and take the whole switch with it.
 	const harness = await boot({ windows: [1] });
-	await withPages(harness, SESSION, ['w16', 'api'], ['w1R', 'web']);
+	await harness.deliver(workspaceSet(SESSION, ['w16', 'api'], ['w1R', 'web']));
 	await harness.deliver({
 		type: 'workspace', event: 'focused', session_id: SESSION,
 		workspace_id: 'w16', label: 'api', color: 'chartreuse',
@@ -520,7 +491,7 @@ test('a switch that names no colour only collapses, as it always did', async () 
 
 test('a switch with folding off leaves the other groups open', async () => {
 	const harness = await boot({ windows: [1] });
-	await withPages(harness, SESSION, ['w16', 'api'], ['w1R', 'web']);
+	await harness.deliver(workspaceSet(SESSION, ['w16', 'api'], ['w1R', 'web']));
 	await harness.deliver({
 		type: 'workspace', event: 'focused', session_id: SESSION,
 		workspace_id: 'w16', label: 'api', color: 'orange', rest: 'grey', fold: false,
@@ -537,8 +508,8 @@ test('a Herdr that is still running does not lose its groups', async () => {
 	// Two Herdrs side by side is a supported setup: the bridge names a session
 	// only when it is not answering, and nothing else may be taken.
 	const harness = await boot({ windows: [1] });
-	await withPages(harness, OTHER_HERDR, ['w16', 'api']);
-	await withPages(harness, SESSION, ['sp1', 'docs']);
+	await harness.deliver(workspaceSet(OTHER_HERDR, ['w16', 'api']));
+	await harness.deliver(workspaceSet(SESSION, ['sp1', 'docs']));
 
 	await harness.deliver({
 		...workspaceSet(SESSION, ['sp1', 'docs']),
@@ -548,50 +519,84 @@ test('a Herdr that is still running does not lose its groups', async () => {
 	assert.deepEqual(harness.strip().map(group => group.title).sort(), ['api', 'docs']);
 });
 
-// A group cannot exist without a tab. Groups used to be made for every space
-// with an empty tab inside: on the live strip 26 of 27 tabs were these. Now a
-// group is made around the first page, and empty tabs left by older runs go.
-test('the first page of a space makes its group, with no empty tab', async () => {
+// A group cannot exist without a tab, so a new group starts with an empty one.
+// It used to stay there for good: on the live strip 44 of 93 tabs were these,
+// and switching to a space showed the empty tab instead of the agent's page.
+test('an agent page takes the place of the empty tab its group was made with', async () => {
 	const harness = await boot({ windows: [1] });
-	const reply = await harness.deliver({
-		type: 'open_tab', session_id: SESSION, workspace_id: 'w1R', workspace_label: 'web',
-		url: 'about:blank#browsr-abc',
-	});
+	await harness.deliver(created('w1R', 'web'));
 	const group = harness.state.groups.find(item => item.title === 'web');
-	assert.deepEqual(harness.state.tabs.map(tab => [tab.url, tab.groupId]), [['about:blank#browsr-abc', group.id]]);
-	assert.equal(reply.result.tab_id, harness.state.tabs[0].id);
+	const placeholder = harness.state.tabs.find(tab => tab.groupId === group.id);
+	assert.equal(placeholder.url, 'chrome://newtab/');
+
+	await harness.deliver({
+		type: 'open_tab', session_id: SESSION, workspace_id: 'w1R', url: 'about:blank#browsr-abc',
+	});
+
+	const left = harness.state.tabs.filter(tab => tab.groupId === group.id);
+	assert.deepEqual(left.map(tab => tab.url), ['about:blank#browsr-abc']);
 });
 
-test('a page for the space in front shows in place of an empty tab on screen', async () => {
+test('a page opened while the empty tab is on screen takes its place', async () => {
+	// What reef:TR-02 hit right after a restart: the empty tab was the active
+	// one of the space in front, and the page went in behind it.
 	for (const message of [
 		{ type: 'open_tab', url: 'https://example.com/' },
 		{ type: 'open_url', url: 'http://localhost:3002/#project/what-connects', focus: false },
 	]) {
-		const harness = await boot({ windows: [1], tabs: [{ id: 5, windowId: 1, active: true }] });
-		await harness.deliver({
-			type: 'workspace', event: 'focused', session_id: SESSION, workspace_id: 'w1R', label: 'web',
-		});
+		const harness = await boot({ windows: [1] });
+		await harness.deliver(created('w1R', 'web'));
+		const group = harness.state.groups.find(item => item.title === 'web');
+		harness.state.tabs.find(tab => tab.groupId === group.id).active = true;
+
 		await harness.deliver({ session_id: SESSION, workspace_id: 'w1R', ...message });
-		const page = harness.state.tabs.find(tab => tab.url === message.url);
-		assert.equal(page.active, true, message.type);
+
+		const left = harness.state.tabs.filter(tab => tab.groupId === group.id);
+		assert.deepEqual(left.map(tab => [tab.url, tab.active]), [[message.url, true]], message.type);
 	}
 });
 
-test('a page for another space never changes what is on screen', async () => {
-	const harness = await boot({ windows: [1], tabs: [{ id: 5, windowId: 1, active: true }] });
-	await harness.deliver({
-		type: 'workspace', event: 'focused', session_id: SESSION, workspace_id: 'w2R', label: 'api',
+test('a sync leaves the empty tab that is on screen', async () => {
+	const harness = await boot({
+		windows: [1],
+		tabs: [
+			{ id: 50, windowId: 1, groupId: 500, active: true },
+			{ id: 51, windowId: 1, groupId: 500, url: 'https://example.com/' },
+		],
+		groups: [{ id: 500, windowId: 1, title: 'web' }],
 	});
-	await harness.deliver({ type: 'open_tab', session_id: SESSION, workspace_id: 'w1R', url: 'https://example.com/' });
-	assert.equal(harness.state.tabs.find(tab => tab.id === 5).active, true);
+
+	await harness.deliver({
+		type: 'workspace_set', session_id: SESSION,
+		workspaces: [{ workspace_id: 'w1R', label: 'web' }],
+	});
+
+	assert.deepEqual(harness.state.tabs.map(tab => tab.id).sort(), [50, 51]);
+});
+
+test('switching to a space shows a page, not the empty tab, when nothing is remembered', async () => {
+	const harness = await boot({
+		windows: [1],
+		tabs: [
+			{ id: 50, windowId: 1, groupId: 500, active: true },
+			{ id: 51, windowId: 1, groupId: 500, url: 'https://example.com/' },
+		],
+		groups: [{ id: 500, windowId: 1, title: 'web' }],
+	});
+
+	await harness.deliver({
+		type: 'workspace', event: 'focused', session_id: SESSION, workspace_id: 'w1R', label: 'web',
+	});
+
+	assert.equal(harness.state.tabs.find(tab => tab.id === 51).active, true);
 });
 
 test('a page an agent opened is what you see when you switch to its space', async () => {
 	const harness = await boot({ windows: [1] });
-	await harness.deliver(withPage('w1R', 'web'));
-	await harness.deliver(withPage('w2R', 'api'));
+	await harness.deliver(created('w1R', 'web'));
+	await harness.deliver(created('w2R', 'api'));
 	const reply = await harness.deliver({
-		type: 'open_tab', session_id: SESSION, workspace_id: 'w1R', url: 'https://example.com/second',
+		type: 'open_tab', session_id: SESSION, workspace_id: 'w1R', url: 'https://example.com/',
 	});
 	assert.equal(harness.state.tabs.find(tab => tab.id === reply.result.tab_id).active, false);
 
@@ -602,59 +607,62 @@ test('a page an agent opened is what you see when you switch to its space', asyn
 	assert.equal(harness.state.tabs.find(tab => tab.id === reply.result.tab_id).active, true);
 });
 
-test('a sync clears the empty tabs older runs left, groups and all', async () => {
+test('a sync clears the empty tabs left in groups that already hold a page', async () => {
 	const harness = await boot({
 		windows: [1],
 		tabs: [
-			{ id: 40, windowId: 1 },
 			{ id: 50, windowId: 1, groupId: 500 },
 			{ id: 51, windowId: 1, groupId: 500, url: 'https://example.com/' },
 			{ id: 60, windowId: 1, groupId: 600 },
+		],
+		groups: [{ id: 500, windowId: 1, title: 'web' }, { id: 600, windowId: 1, title: 'api' }],
+	});
+
+	await harness.deliver({
+		type: 'workspace_set', session_id: SESSION,
+		workspaces: [{ workspace_id: 'w1R', label: 'web' }, { workspace_id: 'w2R', label: 'api' }],
+	});
+
+	assert.deepEqual(harness.state.tabs.map(tab => tab.id).sort(), [51, 60]);
+});
+
+// The live strip after the 21:23 restart: every group held two empty tabs,
+// each from a group made for the same space and then merged by title.
+test('a group never keeps more than one empty tab', async () => {
+	const harness = await boot({
+		windows: [1],
+		tabs: [
+			{ id: 50, windowId: 1, groupId: 500 },
+			{ id: 51, windowId: 1, groupId: 500 },
+			{ id: 60, windowId: 1, groupId: 600, active: true },
 			{ id: 61, windowId: 1, groupId: 600 },
 		],
 		groups: [{ id: 500, windowId: 1, title: 'web' }, { id: 600, windowId: 1, title: 'api' }],
 	});
 
-	await harness.deliver(workspaceSet(SESSION, ['w1R', 'web'], ['w2R', 'api']));
-
-	assert.deepEqual(harness.state.tabs.map(tab => tab.id).sort(), [40, 51]);
-	assert.deepEqual(harness.strip().map(group => group.title), ['web']);
-});
-
-test('the last tabs of the window are never closed', async () => {
-	const harness = await boot({
-		windows: [1],
-		tabs: [{ id: 60, windowId: 1, groupId: 600 }, { id: 61, windowId: 1, groupId: 600 }],
-		groups: [{ id: 600, windowId: 1, title: 'api' }],
+	await harness.deliver({
+		type: 'workspace_set', session_id: SESSION,
+		workspaces: [{ workspace_id: 'w1R', label: 'web' }, { workspace_id: 'w2R', label: 'api' }],
 	});
-	await harness.deliver(workspaceSet(SESSION, ['w2R', 'api']));
-	assert.equal(harness.state.tabs.length, 1);
+
+	assert.deepEqual(harness.state.tabs.map(tab => tab.id).sort(), [50, 60]);
 });
 
-test('a sync leaves the empty tab that is on screen beside a page', async () => {
+test('merging two groups of one space leaves one empty tab, not two', async () => {
+	// An unowned group with the same title is merged into the space's own one.
 	const harness = await boot({
 		windows: [1],
-		tabs: [
-			{ id: 50, windowId: 1, groupId: 500, active: true },
-			{ id: 51, windowId: 1, groupId: 500, url: 'https://example.com/' },
-		],
-		groups: [{ id: 500, windowId: 1, title: 'web' }],
-	});
-	await harness.deliver(workspaceSet(SESSION, ['w1R', 'web']));
-	assert.deepEqual(harness.state.tabs.map(tab => tab.id).sort(), [50, 51]);
-});
-
-test('switching to a space shows a page, not an empty tab, when nothing is remembered', async () => {
-	const harness = await boot({
-		windows: [1],
-		tabs: [
-			{ id: 50, windowId: 1, groupId: 500, active: true },
-			{ id: 51, windowId: 1, groupId: 500, url: 'https://example.com/' },
-		],
-		groups: [{ id: 500, windowId: 1, title: 'web' }],
+		tabs: [{ id: 70, windowId: 1, groupId: 700 }],
+		groups: [{ id: 700, windowId: 1, title: 'web' }],
 	});
 	await harness.deliver({
-		type: 'workspace', event: 'focused', session_id: SESSION, workspace_id: 'w1R', label: 'web',
+		type: 'open_url', session_id: SESSION, workspace_id: 'w1R', url: 'http://localhost:3000/', focus: false,
 	});
-	assert.equal(harness.state.tabs.find(tab => tab.id === 51).active, true);
+	await harness.deliver({
+		type: 'workspace_set', session_id: SESSION, workspaces: [{ workspace_id: 'w1R', label: 'web' }],
+	});
+
+	const unused = harness.state.tabs.filter(tab => tab.url === 'chrome://newtab/');
+	assert.equal(unused.length, 0);
+	assert.equal(harness.state.groups.length, 1);
 });
