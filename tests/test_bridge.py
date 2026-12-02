@@ -769,6 +769,24 @@ class BridgeTests(unittest.TestCase):
 
         self.assertEqual(printed, [f"http://127.0.0.1:{bridge.DEVTOOLS_PORT}"])
 
+    def test_a_page_carries_its_space_name_so_a_new_group_is_named(self):
+        """A group is made with a space's first page, so the page has to say
+        what the group is called; the list that used to name it is only
+        resent when the spaces change."""
+        sent = []
+        with patch.object(bridge, "ensure_browser", lambda **kw: None), \
+                patch.object(bridge, "refuse_when_switched_off", lambda: None), \
+                patch.object(bridge, "ask_to_switch_on", lambda *a: None), \
+                patch.object(bridge, "current_workspace_id", lambda: "sp1"), \
+                patch.object(bridge, "herdr_workspaces",
+                             lambda: [{"workspace_id": "sp1", "label": "web"}]), \
+                patch.object(bridge, "socket_request",
+                             lambda message, **k: sent.append(message) or {"ok": True, "result": {}}), \
+                patch("builtins.print", lambda *a, **k: None):
+            bridge.open_tab("https://example.com/")
+            bridge.open_url("http://localhost:3000/")
+        self.assertEqual([m.get("workspace_label") for m in sent], ["web", "web"])
+
     def test_other_callers_still_never_start_the_browser(self):
         asked = []
         with patch.object(bridge, "ensure_browser",

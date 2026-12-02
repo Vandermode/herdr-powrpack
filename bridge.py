@@ -2077,6 +2077,17 @@ def ask_to_switch_on(workspace_id, url):
     raise RuntimeError(f"{SWITCHED_OFF}. Nobody answered the question on screen")
 
 
+def space_label(workspace_id):
+    """What the strip calls this space, from Herdr's list, or None."""
+    try:
+        for space in herdr_workspaces() or []:
+            if space.get("workspace_id") == workspace_id:
+                return space.get("label") or None
+    except Exception:  # an unanswered list only leaves the group unnamed
+        return None
+    return None
+
+
 def ask_extension(kind, workspace_id, failure, may_launch=False, **extra):
     """One question to the extension, about one workspace.
 
@@ -2096,6 +2107,13 @@ def ask_extension(kind, workspace_id, failure, may_launch=False, **extra):
     refuse_when_switched_off()
     if kind in ("open_url", "open_tab"):
         ask_to_switch_on(workspace_id, extra.get("url"))
+        # The first page of a space makes its group, so it has to bring the
+        # group's name. Herdr's own list, never the id: an id sent as the
+        # label once renamed a group under the user.
+        if not extra.get("workspace_label"):
+            label = space_label(workspace_id)
+            if label:
+                extra["workspace_label"] = label
     ensure_browser(show=False, may_launch=may_launch)
     response = socket_request({
         "type": kind,
