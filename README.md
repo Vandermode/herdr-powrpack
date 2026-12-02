@@ -78,7 +78,8 @@ group, a renamed one is renamed, a closed one takes its group with it.
 
 Browsr drives a separate Chromium profile, with its own history and logins, so
 your own browser is left alone. It never grabs the screen: the window comes
-forward only when you press **Show browser**.
+forward only when you press **Show browser**. If it is closed when an agent
+needs a page, the agent starts it, behind your other windows.
 
 In the panel:
 

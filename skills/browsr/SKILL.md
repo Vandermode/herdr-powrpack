@@ -46,3 +46,7 @@ Cloudflare, PostHog, Meta, AppsFlyer, GitHub settings). `bridge.py open-url` ope
 localhost only; for any other address, navigate a tab that is already in this
 workspace's group, then send it back to its localhost URL. If a page asks to log in or
 re-enter a password, report it in one line.
+
+If Browsr is closed, the commands above start it in the background (it can take
+a few seconds); do not ask the user to start it. If it is switched off in the
+Powr panel, or still does not answer, report it in one line and stop.
