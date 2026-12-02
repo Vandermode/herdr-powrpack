@@ -110,6 +110,25 @@ class BridgeTests(unittest.TestCase):
         # protocol: the two must never be mistaken for one another.
         self.assertNotEqual(bridge.DEVTOOLS_PORT, 9222)
 
+    def test_the_browser_is_told_which_herdr_it_belongs_to(self):
+        """Its helper process inherits the browser's environment and nothing
+        else. Started from the panel, that environment said nothing about
+        Herdr, so the helper guessed, and with an old server still answering
+        it followed that one: a second set of groups under another name.
+        """
+        seen = {}
+
+        def fake_popen(argv, **kwargs):
+            seen["env"] = kwargs.get("env")
+
+        with sandboxed_state(), \
+                patch.dict(os.environ, {}, clear=True), \
+                patch.object(bridge, "HOST_OVERRIDE", "app"), \
+                patch.object(bridge.subprocess, "Popen", fake_popen):
+            bridge.spawn_browser("/usr/bin/chromium")
+
+        self.assertEqual(seen["env"].get("HERDR_APP_HOME"), str(bridge.app_home()))
+
     def test_switching_workspace_carries_the_whole_list(self):
         """The strip has to be able to come back from a dropped event.
 
@@ -643,20 +662,22 @@ class BridgeTests(unittest.TestCase):
 
         self.assertEqual(len(shown), 2, "a second outage went unannounced")
 
-    def test_only_the_launch_action_may_start_the_browser(self):
-        """Browsr is a window on the user's screen; it appears when asked for.
+    def test_an_agent_asking_for_a_page_starts_the_browser(self):
+        """Sessions used to stop and wait for Michał to start Browsr by hand.
 
-        Every other path — an agent opening a page, a question about the tabs,
-        and above all the browser tooling that starts with every agent session
-        — used to launch it, so the browser appeared on its own whenever a
-        session happened to start.
+        Opening a page, reading this space's tabs and the DevTools address all
+        start it when it is down. The DevTools address is safe to include:
+        chrome-devtools-mcp (1.12.0) first asks for it on a tool call, never
+        when a session begins, which is what used to pop the window up.
+        A link clicked in Herdr still does not start it; that path has its own
+        way out to the usual browser.
         """
-        for command, arguments in (
-            (bridge.open_url, ("http://localhost:3000/",)),
-            (bridge.open_tab, ("about:blank#x",)),
-            (bridge.workspace_tabs, ()),
-            (bridge.devtools_endpoint, ()),
-            (bridge.open_link, ()),
+        for command, arguments, starts in (
+            (bridge.open_url, ("http://localhost:3000/",), True),
+            (bridge.open_tab, ("about:blank#x",), True),
+            (bridge.workspace_tabs, (), True),
+            (bridge.devtools_endpoint, (), True),
+            (bridge.open_link, (), False),
         ):
             launched = []
             with sandboxed_state(), \
@@ -669,10 +690,12 @@ class BridgeTests(unittest.TestCase):
                     patch.object(bridge, "setup", return_value="/usr/bin/chromium"), \
                     patch.object(bridge, "bridge_alive", return_value=False), \
                     patch.object(bridge, "browser_alive", return_value=False), \
+                    patch.object(bridge, "BRIDGE_WAIT_SECONDS", 0.05), \
+                    patch.object(bridge, "ask_to_switch_on", lambda *a: None), \
                     patch.object(bridge.subprocess, "Popen", lambda *a, **k: launched.append(a)):
                 with self.assertRaises(RuntimeError, msg=command.__name__):
                     command(*arguments)
-            self.assertEqual(launched, [], f"{command.__name__} started the browser")
+            self.assertEqual(bool(launched), starts, f"{command.__name__}: started={bool(launched)}")
 
     def launch_under(self, host):
         """Run the launch action and report what it started, as argv lists."""
@@ -745,6 +768,33 @@ class BridgeTests(unittest.TestCase):
             bridge.devtools_endpoint()
 
         self.assertEqual(printed, [f"http://127.0.0.1:{bridge.DEVTOOLS_PORT}"])
+
+    def test_a_page_carries_its_space_name_so_a_new_group_is_named(self):
+        """A group is made with a space's first page, so the page has to say
+        what the group is called; the list that used to name it is only
+        resent when the spaces change."""
+        sent = []
+        with patch.object(bridge, "ensure_browser", lambda **kw: None), \
+                patch.object(bridge, "refuse_when_switched_off", lambda: None), \
+                patch.object(bridge, "ask_to_switch_on", lambda *a: None), \
+                patch.object(bridge, "current_workspace_id", lambda: "sp1"), \
+                patch.object(bridge, "herdr_workspaces",
+                             lambda: [{"workspace_id": "sp1", "label": "web"}]), \
+                patch.object(bridge, "socket_request",
+                             lambda message, **k: sent.append(message) or {"ok": True, "result": {}}), \
+                patch("builtins.print", lambda *a, **k: None):
+            bridge.open_tab("https://example.com/")
+            bridge.open_url("http://localhost:3000/")
+        self.assertEqual([m.get("workspace_label") for m in sent], ["web", "web"])
+
+    def test_other_callers_still_never_start_the_browser(self):
+        asked = []
+        with patch.object(bridge, "ensure_browser",
+                          lambda **kw: asked.append(kw.get("may_launch", False))), \
+                patch.object(bridge, "refuse_when_switched_off", lambda: None), \
+                patch.object(bridge, "socket_request", lambda *a, **k: {"ok": True}):
+            bridge.ask_extension("focus", "sp1", "nope")
+        self.assertEqual(asked, [False])
 
     def test_devtools_endpoint_refuses_a_port_nothing_answers_on(self):
         printed = []

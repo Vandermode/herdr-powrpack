@@ -71,14 +71,16 @@ Open the panel with the **Powr Pack** button at the bottom of the sidebar or
 
 ### Browsr
 
-One tab group per space, named after it. A space with two or more tabs gets a
+One tab group per space, named after it, made when the space's first page
+opens (so no space carries an empty tab). A space with two or more tabs gets a
 group per tab, named `space:tab`, so switching tabs switches groups too. The space you are in is open; the
 others are folded away and unfold when you switch to them. A new space gets a
 group, a renamed one is renamed, a closed one takes its group with it.
 
 Browsr drives a separate Chromium profile, with its own history and logins, so
 your own browser is left alone. It never grabs the screen: the window comes
-forward only when you press **Show browser**.
+forward only when you press **Show browser**. If it is closed when an agent
+needs a page, the agent starts it, behind your other windows.
 
 In the panel:
 

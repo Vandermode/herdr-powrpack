@@ -46,9 +46,11 @@ class PanelTests(unittest.TestCase):
         self.assertIn("does NOT match", text)
         self.assertRegex(text, r"old-project\s+1 tab\s+leftover")
 
-    def test_a_workspace_with_no_group_is_named_too(self):
+    def test_a_space_without_pages_is_listed_and_is_not_a_mismatch(self):
         status = dict(RUNNING, workspaces=["api", "search", "browsr"])
-        self.assertRegex(screen(status), r"browsr\s+no group")
+        text = screen(status)
+        self.assertRegex(text, r"browsr\s+no pages yet")
+        self.assertNotIn("does NOT match", text)
 
     def test_two_workspaces_sharing_a_label_are_not_read_as_leftovers(self):
         status = dict(

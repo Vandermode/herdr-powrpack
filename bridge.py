@@ -1836,6 +1836,14 @@ def spawn_browser(chromium):
     except OSError as error:
         print(f"Browsr could not keep the previous browser log: {error}", file=sys.stderr)
     log = (STATE_DIR / "chromium.log").open("wb", buffering=0)
+    # The extension's helper is started by Chromium and inherits its
+    # environment, nothing more. Launched from the panel, that environment
+    # says nothing about which Herdr this is, and the helper's guess follows
+    # any older Herdr server still answering on this machine: a second set of
+    # groups under another name. Saying it here leaves nothing to guess.
+    env = dict(os.environ)
+    if herdr_host() == "app":
+        env["HERDR_APP_HOME"] = str(app_home())
     subprocess.Popen([
         chromium,
         f"--user-data-dir={PROFILE_DIR}",
@@ -1856,7 +1864,7 @@ def spawn_browser(chromium):
         "--new-window",
         "chrome://newtab/",
         "--enable-logging=stderr",
-    ], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    ], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, env=env)
     log.close()
 
 
@@ -1873,11 +1881,11 @@ def wait_for_bridge():
 def ensure_browser(show=False, sync=False, may_launch=False):
     """Make sure Browsr is usable, and start it only when that was asked for.
 
-    Browsr is a window on the user's screen, so it appears when they ask for it
-    and at no other time. Everything here other than the launch action — an
-    agent opening a page, a question about the tabs, the browser tooling that
-    starts with every agent session — used to start it, which meant the browser
-    turned up on its own whenever a session happened to begin.
+    Browsr is a window on the user's screen, so it starts when someone needs
+    it: the launch action, or an agent asking for a page, its tabs or the
+    DevTools address. Starting it whenever a session began is what used to make
+    the window turn up on its own; when an agent stopped needing it to start,
+    every session had to wait for a person to start it by hand.
     """
     if not browsr_switched_on():
         raise RuntimeError(BROWSR_OFF)
@@ -2069,8 +2077,22 @@ def ask_to_switch_on(workspace_id, url):
     raise RuntimeError(f"{SWITCHED_OFF}. Nobody answered the question on screen")
 
 
-def ask_extension(kind, workspace_id, failure, **extra):
+def space_label(workspace_id):
+    """What the strip calls this space, from Herdr's list, or None."""
+    try:
+        for space in herdr_workspaces() or []:
+            if space.get("workspace_id") == workspace_id:
+                return space.get("label") or None
+    except Exception:  # an unanswered list only leaves the group unnamed
+        return None
+    return None
+
+
+def ask_extension(kind, workspace_id, failure, may_launch=False, **extra):
     """One question to the extension, about one workspace.
+
+    `may_launch` is for an agent that needs a page: it starts Browsr when it
+    is down instead of making the session wait for someone to start it.
 
     The three callers below had a copy of this each: the same id check, the
     same ensure_browser, the same fresh request id and session id, the same
@@ -2085,7 +2107,14 @@ def ask_extension(kind, workspace_id, failure, **extra):
     refuse_when_switched_off()
     if kind in ("open_url", "open_tab"):
         ask_to_switch_on(workspace_id, extra.get("url"))
-    ensure_browser(show=False)
+        # The first page of a space makes its group, so it has to bring the
+        # group's name. Herdr's own list, never the id: an id sent as the
+        # label once renamed a group under the user.
+        if not extra.get("workspace_label"):
+            label = space_label(workspace_id)
+            if label:
+                extra["workspace_label"] = label
+    ensure_browser(show=False, may_launch=may_launch)
     response = socket_request({
         "type": kind,
         "request_id": uuid.uuid4().hex,
@@ -2118,7 +2147,8 @@ def open_url(raw_url):
     # label renamed the group under them.
     ask_extension(
         "open_url", current_workspace_id(),
-        "Chromium did not open the address", url=raw_url, focus=False,
+        "Chromium did not open the address", may_launch=True,
+        url=raw_url, focus=False,
     )
 
 
@@ -2136,7 +2166,7 @@ def open_tab(raw_url):
         raise RuntimeError("Browsr opens only http(s) addresses and about:blank")
     response = ask_extension(
         "open_tab", current_workspace_id(),
-        "Chromium did not open the tab", url=raw_url,
+        "Chromium did not open the tab", may_launch=True, url=raw_url,
     )
     print(json.dumps(response.get("result") or {}))
 
@@ -2413,6 +2443,7 @@ def workspace_tabs():
     workspace_id = current_workspace_id()
     response = ask_extension(
         "workspace_tabs", workspace_id, "Could not read the workspace tabs",
+        may_launch=True,
     )
     print(json.dumps(response.get("result") or {"workspace_id": workspace_id, "tabs": []}))
 
@@ -2420,11 +2451,13 @@ def workspace_tabs():
 def devtools_url():
     """The DevTools address of the running Browsr, or RuntimeError saying why not.
 
-    Never launches the browser. The DevTools proxy asks this on every request
-    rather than once at start, so that an agent session that begins while
-    Browsr is down still gets its browser tool as soon as Browsr is up.
+    Starts the browser when it is down. The DevTools proxy asks this on every
+    request rather than once at start, and chrome-devtools-mcp (1.12.0) makes
+    its first request on the first tool call, not when the session begins, so
+    a browser that closed comes back when an agent needs it and never merely
+    because a session opened.
     """
-    ensure_browser(show=False)
+    ensure_browser(show=False, may_launch=True)
     if not devtools_alive(DEVTOOLS_PORT):
         raise RuntimeError(
             f"Browsr is not answering on port {DEVTOOLS_PORT}; see "
