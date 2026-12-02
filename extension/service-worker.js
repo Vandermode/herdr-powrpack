@@ -211,6 +211,26 @@ async function closeWorkspaceGroup(key) {
 	lastActiveTabs.delete(key);
 }
 
+// A group cannot exist without a tab, so ensureGroup makes each new one with an
+// empty tab. Left there, it outlived every page opened beside it (44 of 93 tabs
+// on the live strip were these) and was the tab shown on switching to a space,
+// with the agent's page waiting behind it. Once the group holds anything else
+// it goes. A tab still on the new-tab page is one nobody used; `pendingUrl`
+// covers a tab that has only just been sent somewhere. The tab on screen stays:
+// removing it would change what the person is looking at.
+function isUnusedTab(tab) {
+	return (tab.pendingUrl || tab.url) === 'chrome://newtab/';
+}
+
+async function dropUnusedTabs(groupId) {
+	const tabs = await chrome.tabs.query({ groupId });
+	const unused = tabs.filter(tab => isUnusedTab(tab) && !tab.active);
+	if (!unused.length || unused.length === tabs.length) return;
+	try {
+		await chrome.tabs.remove(unused.map(tab => tab.id));
+	} catch {}
+}
+
 async function syncWorkspaceSet(message) {
 	// Groups left behind by a Herdr that is gone. Moving between the terminal
 	// Herdr and the desktop app changes which one a group belongs to, and
@@ -232,8 +252,9 @@ async function syncWorkspaceSet(message) {
 	const wanted = new Set();
 	for (const workspace of message.workspaces || []) {
 		wanted.add(workspaceKey(message.session_id, workspace.workspace_id));
-		await ensureGroup(message.session_id, workspace.workspace_id,
+		const group = await ensureGroup(message.session_id, workspace.workspace_id,
 			workspace.label, workspace.color);
+		await dropUnusedTabs(group.id);
 	}
 	// An empty answer is not a claim that Herdr has no workspaces, it is Herdr
 	// failing to answer, and acting on it would wipe the strip.
@@ -315,6 +336,7 @@ async function openLocalUrl(message) {
 		const win = await getManagedWindow();
 		tab = await chrome.tabs.create({ windowId: win.id, url: message.url, active: activate });
 		await chrome.tabs.group({ groupId: group.id, tabIds: [tab.id] });
+		await dropUnusedTabs(group.id);
 	}
 	lastActiveTabs.set(key, tab.id);
 	// Expanding the group is visible too: with another workspace active this one is
@@ -355,6 +377,10 @@ async function openTab(message) {
 	const show = message.focus === true;
 	const tab = await chrome.tabs.create({ windowId: win.id, url: message.url, active: show });
 	await chrome.tabs.group({ groupId: group.id, tabIds: [tab.id] });
+	await dropUnusedTabs(group.id);
+	// The agent's page is the one shown on arriving at this space, instead of
+	// whichever tab happens to be first in the group.
+	lastActiveTabs.set(workspaceKey(message.session_id, message.workspace_id), tab.id);
 	if (show) {
 		await chrome.tabGroups.update(group.id, { collapsed: false });
 		await chrome.windows.update(win.id, { focused: true });

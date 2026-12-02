@@ -518,3 +518,70 @@ test('a Herdr that is still running does not lose its groups', async () => {
 
 	assert.deepEqual(harness.strip().map(group => group.title).sort(), ['api', 'docs']);
 });
+
+// A group cannot exist without a tab, so a new group starts with an empty one.
+// It used to stay there for good: on the live strip 44 of 93 tabs were these,
+// and switching to a space showed the empty tab instead of the agent's page.
+test('an agent page takes the place of the empty tab its group was made with', async () => {
+	const harness = await boot({ windows: [1] });
+	await harness.deliver(created('w1R', 'web'));
+	const group = harness.state.groups.find(item => item.title === 'web');
+	const placeholder = harness.state.tabs.find(tab => tab.groupId === group.id);
+	assert.equal(placeholder.url, 'chrome://newtab/');
+
+	await harness.deliver({
+		type: 'open_tab', session_id: SESSION, workspace_id: 'w1R', url: 'about:blank#browsr-abc',
+	});
+
+	const left = harness.state.tabs.filter(tab => tab.groupId === group.id);
+	assert.deepEqual(left.map(tab => tab.url), ['about:blank#browsr-abc']);
+});
+
+test('the empty tab stays while it is the one on screen', async () => {
+	const harness = await boot({ windows: [1] });
+	await harness.deliver(created('w1R', 'web'));
+	const group = harness.state.groups.find(item => item.title === 'web');
+	const placeholder = harness.state.tabs.find(tab => tab.groupId === group.id);
+	placeholder.active = true;
+
+	await harness.deliver({
+		type: 'open_tab', session_id: SESSION, workspace_id: 'w1R', url: 'https://example.com/',
+	});
+
+	assert.equal(harness.state.tabs.filter(tab => tab.groupId === group.id).length, 2);
+});
+
+test('a page an agent opened is what you see when you switch to its space', async () => {
+	const harness = await boot({ windows: [1] });
+	await harness.deliver(created('w1R', 'web'));
+	await harness.deliver(created('w2R', 'api'));
+	const reply = await harness.deliver({
+		type: 'open_tab', session_id: SESSION, workspace_id: 'w1R', url: 'https://example.com/',
+	});
+	assert.equal(harness.state.tabs.find(tab => tab.id === reply.result.tab_id).active, false);
+
+	await harness.deliver({
+		type: 'workspace', event: 'focused', session_id: SESSION, workspace_id: 'w1R', label: 'web',
+	});
+
+	assert.equal(harness.state.tabs.find(tab => tab.id === reply.result.tab_id).active, true);
+});
+
+test('a sync clears the empty tabs left in groups that already hold a page', async () => {
+	const harness = await boot({
+		windows: [1],
+		tabs: [
+			{ id: 50, windowId: 1, groupId: 500 },
+			{ id: 51, windowId: 1, groupId: 500, url: 'https://example.com/' },
+			{ id: 60, windowId: 1, groupId: 600 },
+		],
+		groups: [{ id: 500, windowId: 1, title: 'web' }, { id: 600, windowId: 1, title: 'api' }],
+	});
+
+	await harness.deliver({
+		type: 'workspace_set', session_id: SESSION,
+		workspaces: [{ workspace_id: 'w1R', label: 'web' }, { workspace_id: 'w2R', label: 'api' }],
+	});
+
+	assert.deepEqual(harness.state.tabs.map(tab => tab.id).sort(), [51, 60]);
+});
