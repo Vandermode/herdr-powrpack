@@ -1474,9 +1474,72 @@ def dumped_signal(pid, since, dumps):
     return None
 
 
+# system/browsr-kill.rules has the kernel record every SIGKILL and SIGTERM,
+# and journald keeps the records: the sender in a SYSCALL record carrying this
+# key, the process it hit in an OBJ_PID record with the same _AUDIT_ID.
+# Checked live 2026-12-03: `bash -c "kill -9 N"` gave SYSCALL syscall=62
+# a1=9 pid= ppid= comm= exe= key="browsr-kill" and OBJ_PID opid=N.
+KILL_AUDIT_KEY = "browsr-kill"
+# The signal is the second argument of kill, tkill and pidfd_send_signal and
+# the third of tgkill (x86_64 syscall 234).
+TGKILL = 234
+
+
+def audit_fields(message):
+    return {key: value.strip('"') for key, value in
+            re.findall(r'(\w+)=("[^"]*"|\S+)', message or "")}
+
+
+def process_command(pid, proc_root=Path("/proc")):
+    try:
+        raw = (proc_root / str(pid) / "cmdline").read_bytes()
+    except (OSError, ValueError):
+        return None
+    return " ".join(part.decode(errors="replace") for part in raw.split(b"\0") if part)[:200] or None
+
+
+def killed_by(pid, since):
+    """Who sent the process a SIGKILL or SIGTERM, from the kernel's records."""
+    text = system_log([
+        "journalctl", "-q", "--no-pager", "-o", "json", "--since", f"@{int(since)}",
+        "_TRANSPORT=audit",
+    ])
+    senders, targets = {}, {}
+    for line in text.splitlines():
+        try:
+            record = json.loads(line)
+            serial = (record.get("_BOOT_ID"), record["_AUDIT_ID"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        fields = audit_fields(record.get("MESSAGE"))
+        kind = record.get("_AUDIT_TYPE_NAME")
+        if kind == "SYSCALL" and fields.get("key") == KILL_AUDIT_KEY and fields.get("success") == "yes":
+            senders[serial] = fields
+        elif kind == "OBJ_PID" and fields.get("opid", "").isdigit():
+            targets.setdefault(serial, set()).add(int(fields["opid"]))
+    for serial in reversed(list(senders)):
+        if pid not in targets.get(serial, ()):
+            continue
+        sender = senders[serial]
+        try:
+            argument = "a2" if int(sender.get("syscall", "")) == TGKILL else "a1"
+            name = signal_name(int(sender.get(argument, ""), 16))
+        except ValueError:
+            name = "a signal"
+        parent = sender.get("ppid", "?")
+        parent_command = process_command(parent) if parent.isdigit() else None
+        return (f"killed: {name} from {sender.get('comm', '?')} (pid {sender.get('pid', '?')}, "
+                f"{sender.get('exe', '?')}), started by pid {parent}"
+                + (f": {parent_command}" if parent_command else ", already gone"))
+    return None
+
+
 def how_it_ended(pid, since, dumps):
     if out_of_memory(pid, since):
         return "killed: out of memory"
+    sender = killed_by(pid, since)
+    if sender:
+        return sender
     found = dumped_signal(pid, since, dumps)
     return f"crashed: {found}" if found else None
 

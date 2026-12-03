@@ -1628,7 +1628,7 @@ class TabGroupTests(unittest.TestCase):
             self.assertNotEqual(bridge.app_focused_where(), before)
 
 
-def fake_system_log(kernel="", journal=(), coredumpctl=""):
+def fake_system_log(kernel="", journal=(), coredumpctl="", audit=()):
     """Stand-in for the one seam that reads the system's logs.
 
     `journal` is a list of coredump records as journalctl prints them with
@@ -1644,6 +1644,8 @@ def fake_system_log(kernel="", journal=(), coredumpctl=""):
             return kernel
         if "--user" in argv:
             return "\n".join(json.dumps(record) for record in journal)
+        if "_TRANSPORT=audit" in argv:
+            return "\n".join(json.dumps(record) for record in audit)
         return ""
     read.calls = calls
     return read
@@ -1738,6 +1740,42 @@ class CrashLogTests(unittest.TestCase):
             [entry] = self.entries()
             self.assertEqual(entry["pid"], 100)
             self.assertEqual(entry["how"], "killed: out of memory")
+
+    def test_a_kill_from_another_process_names_the_sender(self):
+        """The records exactly as journald kept them in a live test kill."""
+        def records(serial, signal_hex, target, syscall=62, comm="bash"):
+            return [{
+                "_AUDIT_ID": serial, "_AUDIT_TYPE_NAME": "SYSCALL",
+                "MESSAGE": f"SYSCALL arch=c000003e syscall={syscall} success=yes exit=0 a0=38cf5a "
+                           f"a1={signal_hex} a2={signal_hex} a3=0 items=0 ppid=1 pid=4242 auid=1000 "
+                           f'uid=1000 comm="{comm}" exe="/usr/bin/{comm}" key="browsr-kill"',
+            }, {
+                "_AUDIT_ID": serial, "_AUDIT_TYPE_NAME": "OBJ_PID",
+                "MESSAGE": f'OBJ_PID opid={target} oauid=1000 ouid=1000 oses=1 ocomm="chromium"',
+            }]
+        audit = records("20", "f", 555) + records("21", "9", 100) + records("22", "f", 777)
+        with sandboxed_state():
+            self.run_watch([[100], []], fake_system_log(audit=audit))
+            [entry] = self.entries()
+            self.assertTrue(entry["how"].startswith(
+                "killed: SIGKILL from bash (pid 4242, /usr/bin/bash), started by pid 1"), entry["how"])
+
+    def test_tgkill_reads_its_signal_from_the_third_argument(self):
+        audit = [{
+            "_AUDIT_ID": "5", "_AUDIT_TYPE_NAME": "SYSCALL",
+            "MESSAGE": 'SYSCALL syscall=234 success=yes a0=64 a1=64 a2=f pid=9 ppid=8 '
+                       'comm="x" exe="/x" key="browsr-kill"',
+        }, {"_AUDIT_ID": "5", "_AUDIT_TYPE_NAME": "OBJ_PID", "MESSAGE": "OBJ_PID opid=100"}]
+        with patch.object(bridge, "system_log", fake_system_log(audit=audit)):
+            self.assertIn("SIGTERM from x", bridge.killed_by(100, self.NOW))
+
+    def test_a_signal_the_kernel_refused_is_not_the_cause(self):
+        audit = [{
+            "_AUDIT_ID": "5", "_AUDIT_TYPE_NAME": "SYSCALL",
+            "MESSAGE": 'SYSCALL syscall=62 success=no a1=9 pid=9 ppid=8 comm="x" key="browsr-kill"',
+        }, {"_AUDIT_ID": "5", "_AUDIT_TYPE_NAME": "OBJ_PID", "MESSAGE": "OBJ_PID opid=100"}]
+        with patch.object(bridge, "system_log", fake_system_log(audit=audit)):
+            self.assertIsNone(bridge.killed_by(100, self.NOW))
 
     def test_a_core_dump_names_the_signal(self):
         with sandboxed_state() as root:

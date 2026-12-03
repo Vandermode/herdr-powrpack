@@ -1,0 +1,15 @@
+## Browsr keeps ending "without a trace": no core dump, no kernel kill, and
+## Chromium's own "exited cleanly" mark never written, which leaves a hard
+## kill from another process. The system keeps no record of who sends one, so
+## these rules ask the kernel to note every SIGKILL (9) and SIGTERM (15) sent
+## on this machine: the sender's pid, parent, program, and the target pid.
+## Read back with: journalctl _TRANSPORT=audit | grep browsr-kill
+## Installed by hand (needs root); see docs/browsr-kill-audit.md.
+-a always,exit -F arch=b64 -S kill -F a1=9 -k browsr-kill
+-a always,exit -F arch=b64 -S kill -F a1=15 -k browsr-kill
+-a always,exit -F arch=b64 -S tkill -F a1=9 -k browsr-kill
+-a always,exit -F arch=b64 -S tkill -F a1=15 -k browsr-kill
+-a always,exit -F arch=b64 -S tgkill -F a2=9 -k browsr-kill
+-a always,exit -F arch=b64 -S tgkill -F a2=15 -k browsr-kill
+-a always,exit -F arch=b64 -S pidfd_send_signal -F a1=9 -k browsr-kill
+-a always,exit -F arch=b64 -S pidfd_send_signal -F a1=15 -k browsr-kill
