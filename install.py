@@ -22,6 +22,9 @@ It does five things, and each is safe to repeat:
    refresh it) and lists every extra account in the new-agent menu. The
    copy is put into the layout only once Switchr is switched on in the panel;
    when it already is, the layout is checked to still show the copy.
+6. Keeps each Claude Code session's name on claude.ai (``rc_names.py``): adds
+   its start hook to ``~/.claude/settings.json`` and runs its watch as the
+   ``powr-rc-names`` user service.
 """
 
 import json
@@ -235,6 +238,48 @@ def setup_switchr():
     say(f"Layout {active}: Switchr's Agents list in place of Herdr's.")
 
 
+UNIT = """[Unit]
+Description=Powr: Claude Code sessions keep their name on claude.ai (Remote Control)
+
+[Service]
+ExecStart={python} {script} watch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def setup_rc_names():
+    script = ROOT / "rc_names.py"
+    command = f"python3 '{script}' hook"
+    settings = Path.home() / ".claude" / "settings.json"
+    try:
+        data = json.loads(settings.read_text()) if settings.exists() else {}
+    except ValueError:
+        return say("~/.claude/settings.json is not valid JSON; session names on claude.ai not set up.")
+    starts = data.setdefault("hooks", {}).setdefault("SessionStart", [])
+    if any(h.get("command") == command for group in starts for h in group.get("hooks", [])):
+        say("Claude start hook for session names already in place.")
+    else:
+        if settings.exists():
+            settings.with_name(f"settings.json.before-powr-{int(time.time())}").write_text(settings.read_text())
+        starts.append({"matcher": "^startup$",
+                       "hooks": [{"type": "command", "command": command, "timeout": 10}]})
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps(data, indent=2) + "\n")
+        say("Claude start hook added: a new session is named after its Herdr tab.")
+    unit = Path.home() / ".config" / "systemd" / "user" / "powr-rc-names.service"
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text(UNIT.format(python=sys.executable, script=script))
+    for args in (["daemon-reload"], ["enable", "powr-rc-names.service"],
+                 ["restart", "powr-rc-names.service"]):
+        if subprocess.run(["systemctl", "--user", *args], capture_output=True).returncode != 0:
+            return say("Could not start the powr-rc-names service; session names on claude.ai stay as Claude sets them.")
+    say("Session names follow each Claude session to claude.ai (powr-rc-names service).")
+
+
 def main():
     if not shutil.which("herdr-app"):
         sys.exit("herdr-app is not on PATH. Install the Herdr desktop app first: https://herdr.dev")
@@ -244,6 +289,7 @@ def main():
     add_key()
     place_button()
     setup_switchr()
+    setup_rc_names()
     print("Done. Open the panel with the Powr Pack button or alt-b, and switch modules on there.")
 
 

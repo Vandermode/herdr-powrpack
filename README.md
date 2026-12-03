@@ -26,7 +26,9 @@ switched on or off from one control panel.**
 - **Spacr** — your projects in folders, each with its own colour and icon, with
   worktrees hanging off the project they belong to.
 - **Switchr** — each Claude Code or Codex agent on the account you choose,
-  moved between accounts without logging out.
+  moved between accounts without logging out. Each Claude session also keeps
+  its name on claude.ai (Remote Control): a new one is named after its Herdr
+  tab, and every /rename, from the terminal or the phone, shows up there.
 - **Powr panel** — one place to switch modules on and off, see whether the
   browser is healthy, and change their settings.
 
