@@ -1143,6 +1143,49 @@ def _claude_session_id(pid):
     return value if isinstance(value, str) and value else None
 
 
+def claude_title(session):
+    """The name the user gave a Claude conversation with /rename, or None.
+
+    Claude keeps it in the transcript as {"type": "custom-title", ...} lines,
+    the last one winning. A plain `--resume` does not hand it to Remote
+    Control, and neither does --name: tried 2026-12-03 on Claude Code 2.1.335,
+    the session came up on claude.ai as "goosktop-delegated-marshmallow"."""
+    title = None
+    for transcript in (main_home("claude") / "projects").glob(f"*/{session}.jsonl"):
+        try:
+            with open(transcript, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if '"custom-title"' not in line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    value = record.get("customTitle") if isinstance(record, dict) else None
+                    if record.get("type") == "custom-title" and isinstance(value, str) and value.strip():
+                        title = value.strip()
+        except OSError:
+            continue
+    return title
+
+
+def _without_name(args):
+    """`args` minus -n/--name and --remote-control with their values: the
+    transcript holds the newer name, and both are given it again."""
+    kept, i = [], 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg in ("-n", "--name"):
+            i += 1
+        elif arg == "--remote-control":
+            if i < len(args) and not args[i].startswith("-"):
+                i += 1
+        elif not arg.startswith(("--name=", "--remote-control=")):
+            kept.append(arg)
+    return kept
+
+
 def _codex_rollout_is_main(path):
     try:
         with open(path) as handle:
@@ -1236,6 +1279,10 @@ def move(address, name):
         args = resume_argv(kind, foreground.get("argv") or [AGENT[kind]], session)
     except SwitchrError as error:
         return _result(False, f"Not moved: {error}. Nothing was changed.")
+    title = claude_title(session) if kind == "claude" and session else None
+    if title:
+        # --name names it here; only --remote-control names it on claude.ai.
+        args = ["--name", title, "--remote-control", title, *_without_name(args)]
     line = shlex.join([str(Path(__file__).resolve()), "run", kind, name, "--", *args])
     try:
         _hc(["send", address, QUIT[kind]])

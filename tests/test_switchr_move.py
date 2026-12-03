@@ -170,6 +170,28 @@ class ProcTests(unittest.TestCase):
             self.assertEqual(switchr.session_of("claude", 30), SESSION)
 
 
+class ClaudeTitleTests(unittest.TestCase):
+    def write(self, root, lines):
+        project = root / "home" / ".claude" / "projects" / "-w"
+        project.mkdir(parents=True, exist_ok=True)
+        (project / f"{SESSION}.jsonl").write_text("".join(json.dumps(l) + "\n" for l in lines))
+
+    def test_the_last_rename_wins(self):
+        with sandbox() as root:
+            self.write(root, [
+                {"type": "custom-title", "customTitle": "First", "sessionId": SESSION},
+                {"type": "user", "message": {"content": "\"custom-title\" in a message"}},
+                {"type": "custom-title", "customTitle": "Exe", "sessionId": SESSION},
+            ])
+            self.assertEqual(switchr.claude_title(SESSION), "Exe")
+
+    def test_no_rename_means_no_name(self):
+        with sandbox() as root:
+            self.write(root, [{"type": "user"}])
+            self.assertIsNone(switchr.claude_title(SESSION))
+            self.assertIsNone(switchr.claude_title("missing"))
+
+
 class MoveTests(unittest.TestCase):
     def setUp(self):
         self.clock = FakeClock()
@@ -272,6 +294,43 @@ class MoveTests(unittest.TestCase):
             launch = shlex.join([SCRIPT, "run", "claude", "bonus", "--",
                                  "--dangerously-skip-permissions", "--resume", SESSION])
             self.assertEqual(hc.sends(), [["send", "t1", "/exit"], ["send", "t1", launch]])
+
+    def test_move_keeps_the_session_name_for_remote_control(self):
+        """Without --name a resumed session shows up in Remote Control under its
+        last message or a random name, not the name it was given."""
+        with sandbox():
+            self.confirm_bonus()
+            argv = ["claude", "--dangerously-skip-permissions", "--resume", "old"]
+            hc = FakeHc([terminal(100, argv=argv), terminal(50, name="bash"), terminal(200)])
+            with patch.object(switchr, "claude_title", return_value="Exe"):
+                self.assertTrue(self.run_move(hc, {200: "bonus"})["ok"])
+            launch = shlex.join([SCRIPT, "run", "claude", "bonus", "--", "--name", "Exe",
+                                 "--remote-control", "Exe", "--dangerously-skip-permissions", "--resume", SESSION])
+            self.assertEqual(hc.sends()[1], ["send", "t1", launch])
+
+    def test_a_later_rename_beats_the_name_it_was_started_with(self):
+        with sandbox():
+            self.confirm_bonus()
+            argv = ["claude", "--name", "reef:SUW-02", "--remote-control", "reef:SUW-02",
+                    "--model", "x", "--resume", "old"]
+            hc = FakeHc([terminal(100, argv=argv), terminal(50, name="bash"), terminal(200)])
+            with patch.object(switchr, "claude_title", return_value="reef:SUW-03"):
+                self.assertTrue(self.run_move(hc, {200: "bonus"})["ok"])
+            launch = shlex.join([SCRIPT, "run", "claude", "bonus", "--",
+                                 "--name", "reef:SUW-03", "--remote-control", "reef:SUW-03",
+                                 "--model", "x", "--resume", SESSION])
+            self.assertEqual(hc.sends()[1], ["send", "t1", launch])
+
+    def test_without_a_rename_the_start_name_stays(self):
+        with sandbox():
+            self.confirm_bonus()
+            argv = ["claude", "-n", "reef:SUW-02", "--resume", "old"]
+            hc = FakeHc([terminal(100, argv=argv), terminal(50, name="bash"), terminal(200)])
+            with patch.object(switchr, "claude_title", return_value=None):
+                self.assertTrue(self.run_move(hc, {200: "bonus"})["ok"])
+            launch = shlex.join([SCRIPT, "run", "claude", "bonus", "--",
+                                 "-n", "reef:SUW-02", "--resume", SESSION])
+            self.assertEqual(hc.sends()[1], ["send", "t1", launch])
 
     def test_move_refuses_unknown_flag_before_a_word(self):
         with sandbox():
