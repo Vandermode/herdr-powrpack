@@ -166,7 +166,13 @@ Remote Codex uses device login and a dedicated CLI process. The remote panel
 shows login status without polling quota APIs. To move a conversation, use
 the Agents list after the CLI reports a status and saves the conversation.
 
-**Gemini sign-in on this computer and remote Linux servers.** Open **Powr Pack → Switchr**
+**Personal Google accounts.** Choose **+ → Antigravity CLI** on a machine with `agy`
+installed. This entry uses Antigravity's own account and settings. Google retired
+individual, Google AI Pro and Google AI Ultra access through the Gemini CLI
+Google login on June 18, 2026. An accepted OAuth code or a cached account can
+still be followed by `UNSUPPORTED_CLIENT`. [Google's migration notice](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals).
+
+**Gemini sign-in with an eligible Code Assist account.** Open **Powr Pack → Switchr**
 in the workspace where you want the account. The page shows the machine name.
 Choose **Add Gemini account** and enter a short alias. On first launch, Gemini may
 ask whether to trust the new account folder. Then choose **Sign in with Google**.
@@ -183,7 +189,10 @@ subscription sign-in for Claude, ChatGPT sign-in for Codex and Google sign-in
 for Gemini. Check the named configuration file if a launch reports a
 conflicting provider. Gemini profiles share the current project's saved chats.
 Shell history, logs, memory, settings and credentials stay in each profile.
-New profiles save Google as their login method. If the main Gemini profile
+New profiles restrict the Gemini authentication picker to Google sign-in. To apply
+the same preference to an existing profile, set both `security.auth.selectedType`
+and `security.auth.enforcedType` to `oauth-personal` in that profile's Gemini
+`settings.json`. If the main Gemini profile
 uses the built-in **ANSI Light** or **ANSI** terminal palette, new profiles
 start with that palette. Use Gemini's `/theme` to set it per account.
 Use `/stats` inside Gemini for usage.

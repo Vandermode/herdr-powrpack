@@ -147,7 +147,7 @@ class AccountTests(unittest.TestCase):
             switchr.sync_programs()
             data = json.loads(path.read_text())
             self.assertEqual(data["other"], 1)
-            self.assertEqual(set(data["programs"]), {"lazygit", "switchr-gemini--default", "switchr-remote-gemini",
+            self.assertEqual(set(data["programs"]), {"lazygit", "agy", "switchr-gemini--default", "switchr-remote-gemini",
                                                     "switchr-remote-claude", "switchr-remote-codex",
                                                     "switchr-claude-work"})
             self.assertEqual(data["programs"]["switchr-claude-work"], {
@@ -243,6 +243,7 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(programs["switchr-gemini--default"]["run"],
                              [str(Path(switchr.__file__).resolve()), "run", "gemini", "main"])
             self.assertEqual(programs["switchr-remote-gemini"]["run"], ["herdr-switchr", "run-default", "gemini"])
+            self.assertEqual(programs["agy"], {"name": "Antigravity CLI", "run": ["agy"]})
 
     def test_guard_refuses_main_inside_main_and_outside_data(self):
         with sandbox() as root:

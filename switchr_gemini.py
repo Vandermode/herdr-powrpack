@@ -53,7 +53,7 @@ def initialize_settings(config, main):
     target = config / "settings.json"
     if os.path.lexists(target):
         return
-    settings = {"security": {"auth": {"selectedType": "oauth-personal"}}}
+    settings = {"security": {"auth": {"selectedType": "oauth-personal", "enforcedType": "oauth-personal"}}}
     # These built-in palettes use terminal colors without importing theme files or hooks.
     source = main / "settings.json"
     if not source.is_symlink() and source.is_file():

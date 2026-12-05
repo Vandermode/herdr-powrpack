@@ -18,7 +18,8 @@ class GeminiAccounts(unittest.TestCase):
             home = Path(switchr.add("gemini", "work")["home"])
             settings = home / ".gemini/settings.json"
             self.assertEqual(json.loads(settings.read_text()), {
-                "security": {"auth": {"selectedType": "oauth-personal"}}, "ui": {"theme": "ANSI Light"}})
+                "security": {"auth": {"selectedType": "oauth-personal", "enforcedType": "oauth-personal"}},
+                "ui": {"theme": "ANSI Light"}})
             settings.write_text('{"ui":{"theme":"Default Light"}}')
             switchr.prepare_home("gemini", home)
             self.assertEqual(settings.read_text(), '{"ui":{"theme":"Default Light"}}')

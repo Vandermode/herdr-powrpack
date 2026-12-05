@@ -971,6 +971,7 @@ export default class Powr extends View {
     if (this.accountsNote) page.child(div().pt(6).text_size(12).text_color(t.blocked).child(this.accountsNote));
     for (const kind of Object.keys(KIND_NAMES)) {
       page.child(this.section(t, `${KIND_NAMES[kind]} accounts`));
+      if (kind === "gemini") page.child(line("Personal Google accounts use Antigravity CLI in the + menu."));
       for (const account of this.accounts.filter((a) => a.kind === kind)) {
         page.child(this.accountRow(t, account));
       }

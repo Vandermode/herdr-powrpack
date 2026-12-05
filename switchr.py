@@ -563,6 +563,7 @@ def sync_programs():
     table = data.get("programs")
     table = table if isinstance(table, dict) else {}
     table = {k: v for k, v in table.items() if not OWNED_KEY.match(k)}
+    table.setdefault("agy", {"name": "Antigravity CLI", "run": ["agy"]})
     for kind in KINDS:
         table.setdefault(f"switchr-remote-{kind}", {"name": f"{kind.capitalize()} · Switchr",
                                                     "run": ["herdr-switchr", "run-default", kind]})
