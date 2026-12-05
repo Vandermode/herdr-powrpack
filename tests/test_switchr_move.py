@@ -133,6 +133,8 @@ class ProcTests(unittest.TestCase):
             self.assertEqual(switchr.account_of(10), ("claude", "bonus"))
             self.assertEqual(switchr.account_of(11), ("claude", "main"))
             self.assertEqual(switchr.account_of(12), ("claude", "main"))
+            with patch.dict(os.environ, {"SWITCHR_REMOTE": "1"}):
+                self.assertIsNone(switchr.account_of(12))
             self.assertEqual(switchr.account_of(13), ("codex", "main"))
             self.assertIsNone(switchr.account_of(99))
 
@@ -333,6 +335,13 @@ class MoveTests(unittest.TestCase):
 
 
 class WhichTests(unittest.TestCase):
+    def test_remote_rollout_requires_matching_recorded_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rollout.jsonl"
+            path.write_text(json.dumps({"type": "session_meta", "payload": {"id": SESSION, "source": "cli"}}))
+            self.assertTrue(switchr._codex_rollout_is_main(path, SESSION))
+            self.assertFalse(switchr._codex_rollout_is_main(path, "another-session"))
+
     def test_which_lists_agent_terminals(self):
         listing = {"hidden_finished": 0, "terminals": [
             {"address": "t1", "agent": "claude-code", "state": "live"},

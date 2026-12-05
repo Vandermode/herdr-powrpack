@@ -1095,8 +1095,10 @@ def account_of(pid, kind=None):
         for entry in reg["accounts"]:
             if entry.get("kind") == kind and os.path.realpath(entry["home"]) == wanted:
                 return kind, entry["name"]
-        if kind == "gemini" and wanted != os.path.realpath(Path.home()):
-            return None
+        if kind == "gemini" or os.environ.get("SWITCHR_REMOTE") == "1":
+            default_home = Path.home() if kind == "gemini" else main_home(kind)
+            if wanted != os.path.realpath(default_home):
+                return None
     return kind, reg["main"].get(kind, "main")
 
 
@@ -1234,14 +1236,18 @@ def _claude_session_id(pid):
     return value if isinstance(value, str) and value else None
 
 
-def _codex_rollout_is_main(path):
+def _codex_rollout_is_main(path, expected_id=None):
     try:
         with open(path) as handle:
             first = json.loads(handle.readline())
         payload = first.get("payload") or {}
     except (OSError, ValueError, AttributeError):
         return False
+    if not isinstance(payload, dict):
+        return False
     source = payload.get("source")
+    if expected_id and (first.get("type") != "session_meta" or payload.get("id") != expected_id):
+        return False
     return not payload.get("parent_thread_id") and not (isinstance(source, dict) and "subagent" in source)
 
 
@@ -1261,13 +1267,19 @@ def session_of(kind, pid):
     except OSError:
         return None
     found = []
+    remote = os.environ.get("SWITCHR_REMOTE") == "1"
+    shared_sessions = (main_home("codex") / "sessions").resolve() if remote else None
     for fd in fds:
         try:
             target = os.readlink(fd)
         except OSError:
             continue
         match = ROLLOUT_RE.search(target)
-        if not match or not _codex_rollout_is_main(target):
+        if not match:
+            continue
+        if shared_sessions and not Path(os.path.realpath(target)).is_relative_to(shared_sessions):
+            continue
+        if not _codex_rollout_is_main(target, match.group(1) if remote else None):
             continue
         try:
             found.append((os.stat(target).st_mtime, match.group(1)))
@@ -1354,8 +1366,15 @@ def move(address, name):
         return _result(False, f"It is already on {name}.")
     # No conversation yet: it starts again, empty, on the other account.
     session = _gemini_session_id(pid) if kind == "gemini" else session_of(kind, pid)
-    if os.environ.get("SWITCHR_REMOTE") == "1" and kind in ("claude", "codex") and not session:
-        return _result(False, "No saved session could be verified. Use Start on the other account to open a new tab.")
+    remote_cli = os.environ.get("SWITCHR_REMOTE") == "1" and kind in ("claude", "codex")
+    if remote_cli:
+        store = "sessions" if kind == "codex" else "projects"
+        shared = (main_home(kind) / store).resolve()
+        target_home = Path(target["home"]) if target.get("home") else main_home(kind)
+        if not session or (target_home / store).resolve() != shared:
+            return _result(False, "No shared saved session could be verified. Use Start to open a new tab.")
+        if identity(kind, target.get("home")) is None:
+            return _result(False, f"{name} has no confirmed login. Sign in on the target account first.")
     if kind == "gemini" and (not session or not _gemini_has_history(session)):
         return _result(False, "Gemini has no verified saved session to move. Open the target account from + and choose /resume.")
     argv = foreground.get("argv") or [AGENT[kind]]
@@ -1405,6 +1424,8 @@ def move(address, name):
             return False
         if kind == "gemini":
             return _gemini_session_id(fg["pid"]) == session
+        if remote_cli and kind == "codex":
+            return session_of(kind, fg["pid"]) == session
         return kind != "claude" or session is None or _claude_session_id(fg["pid"]) == session
 
     try:
