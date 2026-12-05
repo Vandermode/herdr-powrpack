@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 
 import agents_patch
+import menu_install
 import switchr
 
 ROOT = Path(__file__).resolve().parent
@@ -289,6 +290,11 @@ def main():
     copy_mods()
     add_key()
     place_button()
+    try:
+        layout = json.loads(herdr_app("status").stdout)["layout"]
+        say(menu_install.connect(HOME, layout, herdr_app, ROOT / "switchr.py"))
+    except (OSError, ValueError, KeyError) as error:
+        say(f"Switchr + menu not updated: {error}.")
     setup_switchr()
     setup_rc_names()
     print("Done. Open the panel with the Powr Pack button or alt-b, and switch modules on there.")

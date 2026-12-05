@@ -1,0 +1,121 @@
+"""Connect the active personal layout's + button and shortcut to the same menu."""
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parent
+MENU = "switchr-new-menu"
+STRIPS = ("sheet-tabs", "tabs", "journey-tabs")
+KEY = "ctrl-shift-a"
+MARKER = ".powr-switchr-menu"
+
+
+def replace_once(source, old, new):
+    if source.count(old) != 1:
+        raise ValueError(f"Unsupported Herdr menu source: expected one occurrence of {old!r}")
+    return source.replace(old, new, 1)
+
+
+def write_changed(path, data):
+    if path.exists() and path.read_bytes() == data:
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(data)
+    try:
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def write_config(path, value, original):
+    if (path.read_bytes() if path.exists() else None) != original:
+        raise ValueError(f"{path.name} changed during installation; run the installer again")
+    backup = path.with_suffix(path.suffix + ".before-switchr-menu")
+    if path.exists() and not backup.exists():
+        shutil.copy2(path, backup)
+    write_changed(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode())
+
+
+def connect(home, layout, herdr_app, local_switchr):
+    layout_path = home / "layouts" / (layout + ".json")
+    original_layout = layout_path.read_bytes()
+    tree = json.loads(original_layout)
+    if layout in {"main", "terminals", "win98"}:
+        return "Switchr menu needs a personal layout."
+    strips = set()
+
+    def visit(node):
+        content = node.get("content") or {}
+        for name in STRIPS:
+            if content.get("mod") in (name, "switchr-" + name):
+                strips.add(name)
+                content["mod"] = "switchr-" + name
+        for child in node.get("children", []):
+            visit(child)
+    visit(tree)
+    if not strips:
+        return f"No supported + button in {layout}."
+
+    mods = home / "mods"
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        menu = stage / MENU
+        addon = ROOT / "mods" / MENU
+        shutil.copytree(addon, menu)
+        shutil.copy2(ROOT / "mods/powr/switchr-machine.js", menu)
+        shutil.copy2(mods / "new-menu/mod.json", menu)
+        main = menu / "main.js"
+        main.write_text(replace_once(main.read_text(encoding="utf-8"), 'const LOCAL_SWITCHR = "herdr-switchr";',
+                                     "const LOCAL_SWITCHR = " + json.dumps(str(local_switchr)) + ";"), encoding="utf-8")
+        native = (mods / "new-menu/main.js").read_text(encoding="utf-8")
+        native = replace_once(native, 'agent => run("tab.new", { space: space?.id, argv: agent.run })',
+                              "agent => this.launch(agent, space)")
+        native = replace_once(native, '"Could not check installed agents"', '(this.problem || "Could not check installed agents")')
+        native = replace_once(native, "const agent = /^[1-9]$/", "const agent = !this.problem && /^[1-9]$/")
+        native = replace_once(native, "i < 9 ? String(i + 1)", "!this.problem && i < 9 ? String(i + 1)")
+        (menu / "native-menu.js").write_text(native, encoding="utf-8")
+        for name in sorted(strips):
+            dest = stage / ("switchr-" + name)
+            shutil.copytree(mods / name, dest, ignore=shutil.ignore_patterns("*.d.ts", "jsconfig.json"))
+            script = dest / "main.js"
+            script.write_text(replace_once(script.read_text(encoding="utf-8"), 'mod: "new-menu"',
+                                           f'mod: "{MENU}"'), encoding="utf-8")
+        # Validate every generated mod before it becomes reachable from the layout.
+        for generated in stage.iterdir():
+            target = mods / generated.name
+            if target.is_symlink() or (target.exists() and not (target / MARKER).is_file()):
+                raise ValueError(f"Existing mod {target.name} belongs to a different installation")
+            result = herdr_app("check", str(generated))
+            if result.returncode:
+                raise ValueError(f"Could not load {generated.name}: {result.stderr or result.stdout}")
+        for generated in stage.iterdir():
+            target = mods / generated.name
+            target.mkdir(exist_ok=True)
+            write_changed(target / MARKER, b"switchr-menu\n")
+            for item in sorted(generated.rglob("*")):
+                if item.is_file() and item.suffix != ".ts" and item.name != "jsconfig.json":
+                    out = target / item.relative_to(generated)
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    write_changed(out, item.read_bytes())
+
+    keys_path = home / "keys.json"
+    original_keys = keys_path.read_bytes() if keys_path.exists() else None
+    keys = json.loads(original_keys) if original_keys is not None else {}
+    section = keys.setdefault("layout:" + layout, {})
+    effective = {**keys.get("global", {}), **section}
+    if KEY not in effective or effective[KEY] == "mod.open:new-menu":
+        section[KEY] = "mod.open:" + MENU
+    for name in strips:
+        source = home / "data" / name / "store.json"
+        target = home / "data" / ("switchr-" + name) / "store.json"
+        if source.is_file() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            write_changed(target, source.read_bytes())
+    if json.loads(original_layout) != tree:
+        write_config(layout_path, tree, original_layout)
+    if original_keys is None or json.loads(original_keys) != keys:
+        write_config(keys_path, keys, original_keys)
+    return f"Switchr account menu connected in {layout}."

@@ -75,6 +75,13 @@ The installer is safe to run again, for example after `git pull`. It:
 
 ## Modules
 
+In a personal layout using Herdr's standard + menu, enabling Switchr lists the
+active machine's ready Codex accounts directly in the tab bar's **+** menu.
+Press **Ctrl+Shift+A**, release it, then press the digit beside the account.
+With Claude Code installed and the two accounts `main` and `secondary`, **2**
+starts **Codex · main** and **3** starts **Codex · secondary**.
+The installer preserves any different action you already assigned to the shortcut.
+
 Open the panel with the **Powr Pack** button at the bottom of the sidebar or
 `alt-b`. Each module has a switch next to its name.
 
