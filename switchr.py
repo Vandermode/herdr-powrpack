@@ -622,7 +622,7 @@ def login(kind, name):
     argv = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"], "gemini": ["gemini"]}[kind]
     env = account_environment(kind, entry)
     if kind == "gemini":
-        print("Choose Login with Google in Gemini. After sign-in, enter /quit to finish adding the account.", flush=True)
+        print("Choose Sign in with Google in Gemini. After sign-in, enter /quit to finish adding the account.", flush=True)
     try:
         if kind == "gemini":
             subprocess.run(argv, env=env, cwd=entry["home"])

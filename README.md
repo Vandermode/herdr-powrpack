@@ -160,7 +160,8 @@ a main-account session.
 
 **Gemini accounts on this computer and remote Linux servers.** Open **Powr Pack → Switchr**
 in the workspace where you want the account. The page shows the machine name.
-Choose **Add Gemini account**, enter a short alias, and choose **Login with Google**.
+Choose **Add Gemini account** and enter a short alias. On first launch, Gemini may
+ask whether to trust the new account folder. Then choose **Sign in with Google**.
 For a server login, open the displayed link in your own browser and enter the
 authorization code in that server's Gemini terminal. After signing in, type
 `/quit` to finish adding the account. Use **Start** on its row or, on a

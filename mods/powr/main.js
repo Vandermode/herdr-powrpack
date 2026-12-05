@@ -976,7 +976,7 @@ export default class Powr extends View {
       }
       if (this.editing?.mode === "add" && this.editing.kind === kind) {
         page.child(h_flex().py(3).child(this.nameField(t)));
-        if (kind === "gemini") page.child(line("Choose Login with Google, then enter /quit to finish adding this account."));
+        if (kind === "gemini") page.child(line("Choose Sign in with Google, then enter /quit to finish adding this account."));
       } else {
         page.child(h_flex().py(3).child(this.smallButton(t, `switchr-add-${kind}`,
           `Add ${KIND_NAMES[kind]} account`, (cx) => this.startEditing({ mode: "add", kind }, cx))));
