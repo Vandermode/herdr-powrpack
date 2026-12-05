@@ -30,7 +30,7 @@ export function agentMenu(agents, codex, launcher) {
   const claude = installed("claude");
   const agy = installed("agy") ?? installed("antigravity");
   const gemini = agy && launcher && { ...agy, key: "gemini-antigravity", name: "Gemini (Antigravity)",
-    run: launcher(["run-default", "gemini"]) };
+    icon: "icons/antigravity.svg", tint: false, run: launcher(["run-default", "gemini"]) };
   return [...codex, claude, gemini].filter(Boolean);
 }
 

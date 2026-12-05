@@ -41,6 +41,15 @@ test("without Switchr no unmanaged Gemini credential path is offered", () => {
   assert.deepEqual(agentMenu([program("gemini")], [], null), []);
 });
 
+test("the Antigravity row uses Herdr's full-color icon with either CLI registration", () => {
+  for (const key of ["agy", "antigravity"]) {
+    const [row] = agentMenu([{ ...program(key), icon: "", tint: true }], [], remote);
+    assert.equal(row.icon, "icons/antigravity.svg");
+    assert.equal(row.tint, false);
+    assert.deepEqual(row.run, remote(["run-default", "gemini"]));
+  }
+});
+
 test("a pending secondary keeps its digit and starts an explicit sign-in instead of a session", () => {
   const rows = codexAccounts([program("codex")], [account("main"), account("secondary", true)], remote);
   assert.equal(rows[1].name, "Codex · secondary (sign in)");
