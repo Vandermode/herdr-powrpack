@@ -36,3 +36,35 @@ $record.foreground.pid = 310
 $record.address = 't1'
 if (Test-HerdrTargetRecord $target $record) { throw 'An address on another machine must not match.' }
 Write-Output 'Windows completion event checks passed.'
+
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ("Herdr notification " + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($scratch)
+$launcher = Join-Path $scratch 'HerdrNotificationOpen.exe'
+$opener = Join-Path $scratch 'windows-notification-target.ps1'
+$result = Join-Path $scratch 'result.txt'
+try {
+    Install-NotificationLauncher $scratch $launcher
+    $pe = [IO.File]::ReadAllBytes($launcher)
+    $header = [BitConverter]::ToInt32($pe, 0x3c)
+    if ([BitConverter]::ToUInt16($pe, $header + 24 + 68) -ne 2) { throw 'Protocol launcher must use the Windows GUI subsystem.' }
+    @'
+param([string]$Uri)
+Add-Type -Name Window -Namespace Probe -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr hwnd);
+"@
+$visible = [Probe.Window]::IsWindowVisible([Probe.Window]::GetConsoleWindow())
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'result.txt'), "$Uri|$visible")
+'@ | Set-Content -LiteralPath $opener -Encoding UTF8
+    $uri = 'herdr-agent-notification://open/' + [Guid]::NewGuid().ToString('N')
+    $rejected = Start-Process -FilePath $launcher -ArgumentList "$uri extra" -WindowStyle Hidden -PassThru -Wait
+    if ($rejected.ExitCode -ne 2 -or (Test-Path $result)) { throw 'Unexpected arguments must not run the opener.' }
+    $accepted = Start-Process -FilePath $launcher -ArgumentList $uri -WindowStyle Hidden -PassThru -Wait
+    if ($accepted.ExitCode -ne 0 -or [IO.File]::ReadAllText($result) -cne "$uri|False") {
+        throw 'The opener must receive the exact URI with no visible console.'
+    }
+} finally {
+    foreach ($file in $launcher, $opener, $result, (Join-Path $scratch 'windows-notification-launcher.cs')) { [IO.File]::Delete($file) }
+    [IO.Directory]::Delete($scratch)
+}
+Write-Output 'Windowless protocol launcher checks passed.'

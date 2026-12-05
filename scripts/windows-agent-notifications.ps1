@@ -3,10 +3,29 @@ param([switch]$Install)
 
 $ErrorActionPreference = 'Stop'
 
+function Install-NotificationLauncher($directory, $launcher) {
+    $name = 'windows-notification-launcher.cs'
+    $source = Join-Path $PSScriptRoot $name
+    $installed = Join-Path $directory $name
+    if ((Test-Path -LiteralPath $launcher -PathType Leaf) -and (Test-Path -LiteralPath $installed -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $installed).Hash) { return }
+    $temporary = Join-Path $directory ("launcher-" + [Guid]::NewGuid().ToString('N') + ".exe")
+    try {
+        $compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+        & $compiler /nologo /target:winexe "/out:$temporary" $source
+        if ($LASTEXITCODE -ne 0) { throw 'Could not build the Herdr notification launcher.' }
+        if (Test-Path -LiteralPath $launcher) {
+            [IO.File]::Replace($temporary, $launcher, [NullString]::Value)
+        } else { [IO.File]::Move($temporary, $launcher) }
+        if ($source -ne $installed) { Copy-Item -LiteralPath $source -Destination $installed -Force }
+    } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary } }
+}
+
 function Install-HerdrNotifications {
     $directory = Join-Path $env:LOCALAPPDATA 'herdr-powrpack'
     $watcher = Join-Path $directory 'windows-agent-notifications.ps1'
     $opener = Join-Path $directory 'windows-notification-target.ps1'
+    $launcher = Join-Path $directory 'HerdrNotificationOpen.exe'
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "' + $watcher + '"'
     $startup = [Environment]::GetFolderPath('Startup')
@@ -16,12 +35,16 @@ function Install-HerdrNotifications {
         throw "Another shortcut already uses $linkPath"
     }
     $protocol = 'HKCU:\Software\Classes\herdr-agent-notification'
-    $handler = '"' + $powershell + '" -NoProfile -NonInteractive -WindowStyle Hidden -File "' + $opener + '" -Uri "%1"'
-    if ((Test-Path -LiteralPath $protocol) -and
-        ((Get-Item -LiteralPath "$protocol\shell\open\command" -ErrorAction SilentlyContinue).GetValue('') -ne $handler)) {
-        throw 'The notification protocol already belongs to a different handler.'
+    $oldHandler = '"' + $powershell + '" -NoProfile -NonInteractive -WindowStyle Hidden -File "' + $opener + '" -Uri "%1"'
+    $handler = '"' + $launcher + '" "%1"'
+    if (Test-Path -LiteralPath $protocol) {
+        $key = Get-Item -LiteralPath "$protocol\shell\open\command" -ErrorAction SilentlyContinue
+        if (!$key -or $key.GetValue('') -notin $oldHandler, $handler) {
+            throw 'The notification protocol already belongs to a different handler.'
+        }
     }
     [void][IO.Directory]::CreateDirectory($directory)
+    Install-NotificationLauncher $directory $launcher
     $openerSource = Join-Path $PSScriptRoot 'windows-notification-target.ps1'
     if ($openerSource -ne $opener) { Copy-Item -LiteralPath $openerSource -Destination $opener -Force }
     $hadWatcher = Test-Path -LiteralPath $watcher
