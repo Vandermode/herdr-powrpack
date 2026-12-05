@@ -1,9 +1,10 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, focused, spaces, theme, home, appHome, notify, run, props, shared, setShared,
+import { exec, agents, focused, spaces, theme, home, appHome, notify, run, props, shared, setShared,
 	closeOverlay, layout, openOverlay, readTextFile, writeTextFile } from "herdr";
 import { swapMod, savedSizes } from "./layout-swap.js";
 import { usageLine, withUsage, UNKNOWN, COLORS, paint } from "./switchr-accounts.js";
+import { switchrArgv, terminalRoute } from "./switchr-machine.js";
 
 // Powr: one button in the chrome and one panel. The panel switches the
 // modules of the pack on and off and shows a page for each.
@@ -49,7 +50,7 @@ const AGENTS = "switchr.agents";
 const WHICH_EVERY = 3000;
 const SWITCHR_LIST = "switchr-agents"; // the patched copy of Herdr's agents list
 const NAME_RULE = /^[a-z0-9][a-z0-9-]{0,23}$/;
-const KIND_NAMES = { claude: "Claude", codex: "Codex" };
+const KIND_NAMES = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 // The modules this panel switches, in the order the column lists them.
 function find(node, id) {
@@ -67,13 +68,24 @@ const ALL = [
 	{ id: "spacr", name: "Spacr", icon: "mods/powr/spacr.svg",
 		about: "Your projects in folders, each with its own colour and icon." },
 	{ id: "switchr", name: "Switchr", icon: "mods/powr/switchr.svg",
-		about: "A Claude or Codex account per agent, switched without logging out." },
+		about: "Choose a Claude, Codex or Gemini account for each agent." },
 ];
 
 /** Run a `list --json`: { rows } on success, { error } with a sentence when it failed. */
-async function listRows(args, timeout) {
+function callSwitchr(on, args, timeout) {
+  const [cmd, ...argv] = switchrArgv(SWITCHR, on, args);
+  return exec(cmd, argv, on ? { on, timeout } : { timeout });
+}
+
+async function whichRows(on) {
+  const r = await callSwitchr(on, ["which", "--json", ...(on ? ["--kind", "gemini"] : [])], 10000);
+  if (r.code !== 0) throw new Error(failure(r, "Switchr could not see the agents."));
+  return JSON.parse(r.stdout);
+}
+
+async function listRows(on, args, timeout) {
   try {
-    const r = await exec(SWITCHR, ["list", "--json", ...args], { timeout });
+    const r = await callSwitchr(on, ["list", "--json", ...(on ? ["--kind", "gemini"] : []), ...args], timeout);
     if (r.code !== 0) return { error: failure(r, "Switchr could not list the accounts.") };
     const rows = JSON.parse(r.stdout);
     return { rows: Array.isArray(rows) ? rows : [] };
@@ -174,6 +186,8 @@ export default class Powr extends View {
       this.publishWhere(cx);
     } else {
       setShared(PANEL, { open: true, changed: Date.now() });
+      this.accountSpace = spaces().find(space => space.id === focused()?.space) ?? null;
+      this.accountMachine = this.accountSpace?.machine ?? null;
       this.accounts = null;  // list --json, while the Switchr page is open
       this.listing = false;
       this.editing = null;   // { mode: "rename" | "add", kind, name }
@@ -428,10 +442,16 @@ export default class Powr extends View {
     this.asking = true;
     cx.spawn(async () => {
       try {
-        const r = await exec(SWITCHR, ["which", "--json"], { timeout: 10000 });
-        if (r.code !== 0) return;
-        const found = JSON.parse(r.stdout);
-        if (!found || typeof found !== "object") return;
+        const remotes = agents().filter(a => a.app === "gemini" || a.app === "gemini-cli")
+          .map(a => terminalRoute(a.address)?.on).filter(Boolean);
+        const found = {};
+        await Promise.all([null, ...new Set(remotes)].map(async (on) => {
+          try {
+            for (const [id, row] of Object.entries(await whichRows(on))) {
+              if (!id.includes("/")) found[on ? `${on}/${id}` : id] = row;
+            }
+          } catch { /* Unreachable machines have no current badges. */ }
+        }));
         // Switched off while the question was out: switching off cleared
         // the badges, and this late answer must not bring them back.
         if (!this.modules().switchr) return;
@@ -760,8 +780,8 @@ export default class Powr extends View {
     cx.spawn(async (cx) => {
       // Both start now; the names need no network and come first, so a hung
       // network only leaves the limits on "Checking limits…" for a while.
-      const full = listRows([], 20000);
-      const names = await listRows(["--no-usage"], 10000);
+      const full = listRows(this.accountMachine, [], 20000);
+      const names = await listRows(this.accountMachine, ["--no-usage"], 10000);
       if (names.rows) {
         this.accounts = withUsage(names.rows, this.accounts, null);
         this.accountsNote = "";
@@ -814,12 +834,18 @@ export default class Powr extends View {
     if (edit.mode === "add") {
       // Logging in happens in the agent's own sign-in, so it gets a tab to
       // talk in; the panel steps aside so that tab is what you see.
-      run("tab.new", { name: `Log in: ${typed}`, argv: [SWITCHR, "login", edit.kind, typed] });
-      const overlay = props()?.overlay;
-      if (overlay) closeOverlay(overlay);
+      this.accountTab(["login", edit.kind, typed], `Log in: ${typed}`);
       return;
     }
     this.switchrCommand(["rename", edit.kind, edit.name, typed], "Could not rename it.", cx);
+  }
+
+  accountTab(args, name) {
+    const argv = switchrArgv(SWITCHR, this.accountMachine, args);
+    if (this.accountSpace) run("tab.new", { space: this.accountSpace.id, name, argv });
+    else run("space.new", { machine: this.accountMachine ?? "", tab: name, argv });
+    const overlay = props()?.overlay;
+    if (overlay) closeOverlay(overlay);
   }
 
   /** Remove asks twice: the first press only turns the button into "Sure?". */
@@ -846,7 +872,7 @@ export default class Powr extends View {
   switchrCommand(args, fallback, cx) {
     cx.spawn(async (cx) => {
       try {
-        const r = await exec(SWITCHR, args, { timeout: 20000 });
+        const r = await callSwitchr(this.accountMachine, args, 20000);
         if (r.code !== 0) throw new Error(failure(r, fallback));
       } catch (error) {
         notify({ title: "Switchr", body: String(error?.message ?? error), level: "error" });
@@ -916,6 +942,10 @@ export default class Powr extends View {
             div().text_size(11).text_color(t.dim).child("default"))))
         .child(div().text_size(12).text_color(t.dim).child(usageLine(account))));
     }
+    if (account.kind === "gemini" && !renaming) {
+      row.child(this.smallButton(t, `switchr-start-${key}`, account.pending ? "Finish login" : "Start",
+        () => this.accountTab([account.pending ? "login" : "run", account.kind, account.name], `Gemini · ${account.name}`)));
+    }
     if (account.default !== true && !account.pending) {
       row.child(this.smallButton(t, `switchr-default-${key}`, "Make default",
         (cx) => this.switchrCommand(["default", account.kind, account.name], "Could not make it the default.", cx)));
@@ -932,20 +962,21 @@ export default class Powr extends View {
 
   renderSwitchrPage(t) {
     const line = (text) => div().text_size(12).text_color(t.dim).child(text);
-    const page = v_flex().gap(4)
-      .child(line("Right press on an agent in the Agents list to move it to another account."));
+    const page = v_flex().id("switchr-accounts-scroll").flex_1().min_h(0).overflow_y_scrollbar().gap(4)
+      .child(line(`Accounts on ${this.accountMachine ?? "this computer"}. Right-click an idle agent to switch its account.`));
     if (this.accounts === null) {
       return page.child(div().pt(10).text_size(12).text_color(t.dim)
         .child(this.accountsNote || "Checking…"));
     }
     if (this.accountsNote) page.child(div().pt(6).text_size(12).text_color(t.blocked).child(this.accountsNote));
-    for (const kind of Object.keys(KIND_NAMES)) {
+    for (const kind of this.accountMachine ? ["gemini"] : Object.keys(KIND_NAMES)) {
       page.child(this.section(t, `${KIND_NAMES[kind]} accounts`));
       for (const account of this.accounts.filter((a) => a.kind === kind)) {
         page.child(this.accountRow(t, account));
       }
       if (this.editing?.mode === "add" && this.editing.kind === kind) {
         page.child(h_flex().py(3).child(this.nameField(t)));
+        if (kind === "gemini") page.child(line("Choose Login with Google, then enter /quit to finish adding this account."));
       } else {
         page.child(h_flex().py(3).child(this.smallButton(t, `switchr-add-${kind}`,
           `Add ${KIND_NAMES[kind]} account`, (cx) => this.startEditing({ mode: "add", kind }, cx))));
@@ -962,21 +993,23 @@ export default class Powr extends View {
    */
   initAccountMenu(cx) {
     this.address = props()?.address ?? null;
+    this.route = terminalRoute(this.address);
     const known = shared(AGENTS);
     this.agent = known && typeof known === "object" ? known[this.address] ?? null : null;
     this.menuAccounts = null;
     this.menuNote = "";
     this.moving = null;
     cx.spawn(async (cx) => {
-      const full = listRows([], 20000);
+      if (!this.route) return;
+      const { on, terminal } = this.route;
+      const full = listRows(on, [], 20000);
       try {
         const [which, names] = await Promise.all([
-          exec(SWITCHR, ["which", "--json"], { timeout: 10000 }),
-          listRows(["--no-usage"], 10000),
+          whichRows(on),
+          listRows(on, ["--no-usage"], 10000),
         ]);
-        if (which.code !== 0) throw new Error(failure(which, "Switchr could not see the agents."));
         if (!names.rows) throw new Error(names.error);
-        this.agent = JSON.parse(which.stdout)?.[this.address] ?? null;
+        this.agent = which[terminal] ?? null;
         this.menuAccounts = names.rows;
       } catch (error) {
         this.menuNote = String(error?.message ?? error);
@@ -998,7 +1031,7 @@ export default class Powr extends View {
       let ok = false;
       let message = "";
       try {
-        const r = await exec(SWITCHR, ["move", this.address, name, "--json"], { timeout: 90000 });
+        const r = await callSwitchr(this.route.on, ["move", this.route.terminal, name, "--json"], 90000);
         let out = null;
         try { out = JSON.parse(r.stdout); } catch {}
         ok = out?.ok === true;
@@ -1020,7 +1053,8 @@ export default class Powr extends View {
     if (this.menuNote) return menu.child(note(this.menuNote, t.blocked));
     if (!agent) {
       return menu.child(note(this.menuAccounts === null ? "Checking…"
-        : "Switchr cannot move this agent. It moves Claude Code and Codex agents on this computer."));
+        : this.route?.on ? "Choose a Gemini session started through Switchr on this server."
+          : "Choose a Claude Code, Codex or Gemini agent on this computer."));
     }
     menu.child(div().px(6).pt(2).pb(4).text_size(11).text_color(t.dim)
       .child(`${(KIND_NAMES[agent.kind] ?? agent.kind).toUpperCase()} ACCOUNT`));

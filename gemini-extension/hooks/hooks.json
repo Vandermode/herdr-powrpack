@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"name": "Switchr session", "type": "command", "command": "python3 \"${extensionPath}/gemini_hook.py\""}]}],
+    "BeforeAgent": [{"hooks": [{"name": "Switchr working", "type": "command", "command": "python3 \"${extensionPath}/gemini_hook.py\""}]}],
+    "AfterAgent": [{"hooks": [{"name": "Switchr done", "type": "command", "command": "python3 \"${extensionPath}/gemini_hook.py\""}]}],
+    "AfterTool": [{"hooks": [{"name": "Switchr tool", "type": "command", "command": "python3 \"${extensionPath}/gemini_hook.py\""}]}],
+    "Notification": [{"hooks": [{"name": "Switchr waiting", "type": "command", "command": "python3 \"${extensionPath}/gemini_hook.py\""}]}],
+    "SessionEnd": [{"hooks": [{"name": "Switchr exit", "type": "command", "command": "python3 \"${extensionPath}/gemini_hook.py\""}]}]
+  }
+}

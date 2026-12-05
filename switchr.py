@@ -24,14 +24,15 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 # ---------------------------------------------------------------- constants
 
-KINDS = ("claude", "codex")
-ENV = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
-AGENT = {"claude": "claude", "codex": "codex"}
+KINDS = ("claude", "codex", "gemini")
+ENV = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "gemini": "GEMINI_CLI_HOME"}
+AGENT = {kind: kind for kind in KINDS}
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
 
 # Entries of the main folder that must NOT be shared: each extra home keeps its
@@ -83,7 +84,7 @@ def data_dir():
 
 
 def main_home(kind):
-    return Path.home() / (".claude" if kind == "claude" else ".codex")
+    return Path.home() / f".{kind}"
 
 
 def main_claude_json():
@@ -96,8 +97,8 @@ def _empty_registry():
     # `main` names the agent's own login folder; `default` is the account new
     # agents start on (None: the one in the agent's own folder). No account
     # ranks above another: "main" only says where its login lives.
-    return {"main": {"claude": "main", "codex": "main"}, "default": {"claude": None, "codex": None},
-            "colors": {"claude": {}, "codex": {}}, "accounts": []}
+    return {"main": dict.fromkeys(KINDS, "main"), "default": dict.fromkeys(KINDS),
+            "colors": {kind: {} for kind in KINDS}, "accounts": []}
 
 
 def load_registry():
@@ -281,6 +282,20 @@ def prepare_home(kind, home):
     _guard_home(kind, home)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     main = main_home(kind)
+    if kind == "gemini":
+        # GEMINI_CLI_HOME is a parent of .gemini. Only share project history;
+        # auth settings, OAuth files and encrypted keychains stay per account.
+        config = home / ".gemini"
+        config.mkdir(mode=0o700, exist_ok=True)
+        history = main / "tmp"
+        history.mkdir(mode=0o700, parents=True, exist_ok=True)
+        local = config / "tmp"
+        try:
+            local.symlink_to(history, target_is_directory=True)
+        except FileExistsError:
+            if not local.is_symlink() or local.resolve() != history.resolve():
+                raise SwitchrError(f"Gemini history already exists at {local}; leaving it in place")
+        return
     for link in home.iterdir():
         if link.is_symlink() and not link.exists():
             link.unlink()
@@ -332,6 +347,15 @@ def _claude_auth_status(home):
 
 def identity(kind, home):
     """{"email", "org"} of the login in `home` (None = main), or None when logged out."""
+    if kind == "gemini":
+        config = Path(home) / ".gemini" if home else main_home(kind)
+        try:
+            email = json.loads((config / "google_accounts.json").read_text()).get("active")
+        except (OSError, ValueError, AttributeError):
+            return None
+        if not any((config / file).is_file() for file in ("oauth_creds.json", "gemini-credentials.json")):
+            return None
+        return {"email": email.strip().casefold(), "org": None} if isinstance(email, str) and email.strip() else None
     if kind == "claude":
         status = _claude_auth_status(home)
         if not status or not status.get("loggedIn"):
@@ -511,7 +535,7 @@ OWNED_KEY = re.compile(r"^switchr-(?:%s)-" % "|".join(KINDS))
 # from herdr-app 2026-11-17: claude runs ["claude"], codex ["codex",
 # "--no-daemon"]). The default account takes over that entry's `run`, so the
 # plain "Claude Code" / "Codex" in the new-agent menu starts on it.
-BUILT_IN_ARGS = {"claude": [], "codex": ["--no-daemon"]}
+BUILT_IN_ARGS = {"claude": [], "codex": ["--no-daemon"], "gemini": []}
 
 
 def _menu_run(script, kind, name):
@@ -522,6 +546,8 @@ def _menu_run(script, kind, name):
 def sync_programs():
     """Make the new-agent menu start on the default account and list every other
     account once, touching nothing else."""
+    if os.environ.get("SWITCHR_REMOTE") == "1":
+        return  # The Herdr window owns programs.json on the desktop.
     path = _programs_path()
     try:
         data = json.loads(path.read_text())
@@ -534,12 +560,22 @@ def sync_programs():
     table = data.get("programs")
     table = table if isinstance(table, dict) else {}
     table = {k: v for k, v in table.items() if not OWNED_KEY.match(k)}
+    table.setdefault("switchr-remote-gemini", {"name": "Gemini · Switchr",
+                                               "run": ["herdr-switchr", "run-default", "gemini"]})
     script = str(Path(__file__).resolve())
     reg = load_registry()
     for kind in KINDS:
         default = default_name(kind, reg)
         names = [reg["main"].get(kind, "main")] + [
             e["name"] for e in reg["accounts"] if e.get("kind") == kind and not e.get("pending")]
+        if kind == "gemini":
+            # programs.json covers every machine. Only these local account
+            # entries need the WSL launcher; the built-in Gemini stays portable.
+            for name in names:
+                key = "switchr-gemini--default" if name == default else f"switchr-gemini-{name}"
+                title = f"Gemini · {name}" + (" (default)" if name == default else "")
+                table[key] = {"name": title, "run": _menu_run(script, kind, name)}
+            continue
         if len(names) > 1:
             for name in names:
                 if name != default:
@@ -583,10 +619,15 @@ def login(kind, name):
         raise SwitchrError(f"{name} is already logged in; remove it first to log in again.")
     if entry is None:
         entry = add(kind, name)
-    argv = ["claude", "auth", "login"] if kind == "claude" else ["codex", "login"]
-    env = {**os.environ, ENV[kind]: entry["home"]}
+    argv = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"], "gemini": ["gemini"]}[kind]
+    env = account_environment(kind, entry)
+    if kind == "gemini":
+        print("Choose Login with Google in Gemini. After sign-in, enter /quit to finish adding the account.", flush=True)
     try:
-        subprocess.run(argv, env=env)
+        if kind == "gemini":
+            subprocess.run(argv, env=env, cwd=entry["home"])
+        else:
+            subprocess.run(argv, env=env)
     except OSError as error:
         raise SwitchrError(f"cannot start {argv[0]}: {error}")
     done = confirm(kind, name)
@@ -803,6 +844,8 @@ def usage(kind, name, renew=True):
     entry = account(kind, name)
     if entry is None:
         raise SwitchrError(f"no {kind} account named {name!r}")
+    if kind == "gemini":
+        return _blank("signed-in" if identity(kind, entry.get("home")) else "logged-out")
     key = f"{kind}/{name}"
     cached = _cache_load().get(key)
     if cached and time.time() - cached.get("at", 0) < CACHE_SECONDS:
@@ -851,7 +894,7 @@ def usage(kind, name, renew=True):
     return value
 
 
-def list_accounts(with_usage=True):
+def list_accounts(with_usage=True, kind_filter=None):
     """Every account, main first per kind, each with its usage.
 
     Without usage nothing goes to the network and `usage` is None. With it,
@@ -859,6 +902,8 @@ def list_accounts(with_usage=True):
     reg = load_registry()
     out = []
     for kind in KINDS:
+        if kind_filter and kind != kind_filter:
+            continue
         out.append((kind, reg["main"].get(kind, "main"), True, False))
         for entry in reg["accounts"]:
             if entry.get("kind") == kind:
@@ -899,8 +944,24 @@ def launch_argv(kind, name, args):
     return {ENV[kind]: entry["home"]}, argv
 
 
+def account_environment(kind, entry):
+    env = dict(os.environ)
+    if entry.get("main"):
+        env.pop(ENV[kind], None)
+    else:
+        env[ENV[kind]] = entry["home"]
+        if kind == "gemini":
+            # Keep OAuth and the optional encrypted file backend scoped to this
+            # CLI home; inherited API keys or ADC must not select another user.
+            env["GEMINI_FORCE_FILE_STORAGE"] = "true"
+            for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
+                        "GOOGLE_CLOUD_ACCESS_TOKEN", "GOOGLE_GENAI_USE_GCA", "GOOGLE_GENAI_USE_VERTEXAI"):
+                env.pop(key, None)
+    return env
+
+
 def run(kind, name, args):
-    env_changes, argv = launch_argv(kind, name, args)
+    _, argv = launch_argv(kind, name, args)
     entry = account(kind, name)
     if not entry.get("main"):  # Switchr never renews main, so only extras can race
         try:
@@ -909,12 +970,17 @@ def run(kind, name, args):
                 pass
         except (SwitchrError, OSError) as error:
             raise SystemExit(f"switchr: {error}")
-    env = dict(os.environ)
-    for key, value in env_changes.items():
-        if value is None:
-            env.pop(key, None)
-        else:
-            env[key] = value
+    env = account_environment(kind, entry)
+    if kind == "gemini" and env.get("HC_TERMINAL_ID") and os.isatty(1):
+        config = main_home(kind) if entry.get("main") else Path(entry["home"]) / ".gemini"
+        extensions = config / "extensions"
+        extensions.mkdir(parents=True, exist_ok=True)
+        extension = extensions / "herdr-switchr"
+        try:
+            extension.symlink_to(Path(__file__).resolve().parent / "gemini-extension", target_is_directory=True)
+        except FileExistsError:
+            pass
+        env.update(SWITCHR_GEMINI_TTY=os.ttyname(1), SWITCHR_GEMINI_RUN=uuid.uuid4().hex)
     try:
         os.execvpe(argv[0], argv, env)
     except OSError as error:
@@ -929,9 +995,9 @@ def run(kind, name, args):
 # `hc send` run from inside a Herdr terminal wraps the text as
 # `<hc from="tN">…</hc>`, which the agent reads as a prompt, not a command;
 # without HC_TERMINAL_ID in the environment it types the text as is.
-QUIT = {"claude": "/exit", "codex": "/quit"}
+QUIT = {"claude": "/exit", "codex": "/quit", "gemini": "/quit"}
 SHELLS = {"bash", "zsh", "fish", "sh", "dash"}
-HC_AGENTS = {"claude-code": "claude", "codex": "codex"}
+HC_AGENTS = {"claude-code": "claude", "codex": "codex", "gemini": "gemini", "gemini-cli": "gemini"}
 QUIT_WAIT = 20
 LAUNCH_WAIT = 30
 POLL = 0.25
@@ -986,6 +1052,11 @@ def agent_kind(foreground):
     for candidate in (foreground.get("name"), _program(argv[0])):
         if candidate in AGENT.values():
             return next(k for k, v in AGENT.items() if v == candidate)
+    if _program(argv[0]) in ("node", "nodejs"):
+        binary = shutil.which("gemini")
+        script = next((a for a in argv[1:] if not a.startswith("-")), "")
+        if binary and os.path.isabs(script) and os.path.realpath(script) == os.path.realpath(binary):
+            return "gemini"
     return None
 
 
@@ -1019,18 +1090,23 @@ def account_of(pid, kind=None):
         for entry in reg["accounts"]:
             if entry.get("kind") == kind and os.path.realpath(entry["home"]) == wanted:
                 return kind, entry["name"]
+        if kind == "gemini" and wanted != os.path.realpath(Path.home()):
+            return None
     return kind, reg["main"].get(kind, "main")
 
 
-def which():
-    """Address -> kind, account, main and status of every live Claude / Codex terminal."""
+def which(kind_filter=None):
+    """Map this machine's terminal IDs to their account and status."""
     out = {}
     listing = _hc(["ls"])
     terminals = listing.get("terminals", []) if isinstance(listing, dict) else listing
     for item in terminals or []:
-        if item.get("agent") not in HC_AGENTS:
+        reported = HC_AGENTS.get(item.get("agent"))
+        if not reported or (kind_filter and reported != kind_filter):
             continue
         address = item.get("address")
+        if not address or "/" in address:
+            continue  # The PID in a qualified terminal belongs to another machine.
         try:
             info = _hc(["get", address])
         except SwitchrError:
@@ -1058,6 +1134,16 @@ def which():
 # A word that is no option's value is a prompt (or Codex's `resume [ID]`): it
 # is already in the conversation and is dropped, never sent again.
 CLI_OPTIONS = {
+    "gemini": {
+        "VALUE": {"-m", "--model", "-p", "--prompt", "-i", "--prompt-interactive", "--approval-mode",
+                  "--session-id", "--session-file", "-o", "--output-format"},
+        "MANY": {"--include-directories", "--extensions", "-e", "--policy", "--admin-policy",
+                 "--allowed-mcp-server-names", "--allowed-tools"},
+        "MAYBE": {"-r", "--resume"},
+        "FLAG": {"-d", "--debug", "-s", "--sandbox", "--screen-reader", "--raw-output",
+                 "--accept-raw-output-risk", "--skip-trust", "-y", "--yolo"},
+        "DROP": {"--session-id", "--session-file", "-r", "--resume", "-p", "--prompt", "-i", "--prompt-interactive"},
+    },
     "claude": {
         "VALUE": {"--agent", "--agents", "--append-system-prompt", "--autocompact", "--debug-file",
                   "--effort", "--environment", "--fallback-model", "--input-format", "--json-schema",
@@ -1130,7 +1216,7 @@ def resume_argv(kind, argv, session):
             kept += [arg, *values]
     if session is None:
         return kept
-    return [*kept, "--resume", session] if kind == "claude" else ["resume", session, *kept]
+    return ["resume", session, *kept] if kind == "codex" else [*kept, "--resume", session]
 
 
 def _claude_session_id(pid):
@@ -1189,6 +1275,35 @@ def _result(ok, message):
     return {"ok": ok, "message": message}
 
 
+def _gemini_session_id(pid):
+    # A launch nonce ties the ID Gemini reports to this exact process tree.
+    # Two terminals can run the same account in the same project.
+    try:
+        raw = _proc_path(pid, "environ").read_bytes().split(b"\0")
+        key = next((k.removeprefix(b"SWITCHR_GEMINI_RUN=") for k in raw if k.startswith(b"SWITCHR_GEMINI_RUN=")), b"")
+        if not re.fullmatch(b"[0-9a-f]{32}", key):
+            return None
+        sid = (data_dir() / "runtime" / (key.decode() + ".session")).read_text()
+        return str(uuid.UUID(sid))
+    except (OSError, ValueError):
+        return None
+
+
+def _gemini_has_history(sid):
+    chats = main_home("gemini") / "tmp"
+    for file in chats.glob(f"*/chats/session-*-{sid[:8]}.json*"):
+        if file.suffix not in (".json", ".jsonl"):
+            continue
+        try:
+            with file.open() as handle:
+                meta = json.loads(handle.readline()) if file.suffix == ".jsonl" else json.load(handle)
+            if isinstance(meta, dict) and meta.get("sessionId") == sid:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def _wait(address, done, seconds):
     """Poll `hc get` until done(info) is true: (True, info), or (False, last info) on timeout."""
     deadline = _clock() + seconds
@@ -1203,6 +1318,8 @@ def _wait(address, done, seconds):
 
 def move(address, name):
     """Quit the idle agent in `address` and start it again on account `name`, same conversation."""
+    if "/" in address:
+        return _result(False, "Run Switchr on the terminal's machine using its local terminal ID.")
     try:
         info = _hc(["get", address])
     except SwitchrError as error:
@@ -1210,7 +1327,7 @@ def move(address, name):
     foreground = info.get("foreground") or {}
     kind = agent_kind(foreground)
     if kind is None:
-        return _result(False, "No Claude Code or Codex is running in that terminal.")
+        return _result(False, "No supported CLI is running in that terminal.")
     state = (info.get("status") or {}).get("state")
     if state == "working":
         return _result(False, "Still working — try when it has finished.")
@@ -1231,12 +1348,25 @@ def move(address, name):
     if current[1] == name:
         return _result(False, f"It is already on {name}.")
     # No conversation yet: it starts again, empty, on the other account.
-    session = session_of(kind, pid)
+    session = _gemini_session_id(pid) if kind == "gemini" else session_of(kind, pid)
+    if kind == "gemini" and (not session or not _gemini_has_history(session)):
+        return _result(False, "Gemini has no verified saved session to move. Open the target account from + and choose /resume.")
+    argv = foreground.get("argv") or [AGENT[kind]]
+    if kind == "gemini" and _program(argv[0]) in ("node", "nodejs"):
+        binary = shutil.which("gemini")
+        at = next((i for i, a in enumerate(argv[1:], 1) if binary and os.path.isabs(a)
+                   and os.path.realpath(a) == os.path.realpath(binary)), None)
+        if at is None:
+            return _result(False, "Could not identify the Gemini CLI launcher. The agent is still running.")
+        argv = argv[at:]
+    if kind == "gemini" and any(a.split("=", 1)[0] in ("-w", "--worktree") for a in argv):
+        return _result(False, "Resume this Gemini conversation from its worktree. The agent is still running.")
     try:
-        args = resume_argv(kind, foreground.get("argv") or [AGENT[kind]], session)
+        args = resume_argv(kind, argv, session)
     except SwitchrError as error:
         return _result(False, f"Not moved: {error}. Nothing was changed.")
-    line = shlex.join([str(Path(__file__).resolve()), "run", kind, name, "--", *args])
+    launcher = os.environ.get("SWITCHR_LAUNCHER") or str(Path(__file__).resolve())
+    line = shlex.join([launcher, "run", kind, name, "--", *args])
     try:
         _hc(["send", address, QUIT[kind]])
         quit_ok, info = _wait(address, lambda i: _is_shell(i.get("foreground")), QUIT_WAIT)
@@ -1266,6 +1396,8 @@ def move(address, name):
             return False
         if (account_of(fg["pid"], kind) or (None, None))[1] != name:
             return False
+        if kind == "gemini":
+            return _gemini_session_id(fg["pid"]) == session
         return kind != "claude" or session is None or _claude_session_id(fg["pid"]) == session
 
     try:
@@ -1290,6 +1422,9 @@ def build_parser():
     run_cmd.add_argument("kind", choices=KINDS)
     run_cmd.add_argument("name")
     run_cmd.add_argument("args", nargs=argparse.REMAINDER)
+    run_default = sub.add_parser("run-default", help="start the default account on this machine")
+    run_default.add_argument("kind", choices=KINDS)
+    run_default.add_argument("args", nargs=argparse.REMAINDER)
     add_cmd = sub.add_parser("add", help="create an account folder (not yet logged in)")
     add_cmd.add_argument("kind", choices=KINDS)
     add_cmd.add_argument("name")
@@ -1305,10 +1440,12 @@ def build_parser():
     remove_cmd.add_argument("name")
     list_cmd = sub.add_parser("list", help="list accounts with what is left on each")
     list_cmd.add_argument("--json", action="store_true")
+    list_cmd.add_argument("--kind", choices=KINDS)
     list_cmd.add_argument("--no-usage", action="store_true",
                           help="names only: no network, no limits")
     which_cmd = sub.add_parser("which", help="which account each agent terminal is on")
     which_cmd.add_argument("--json", action="store_true")
+    which_cmd.add_argument("--kind", choices=KINDS)
     move_cmd = sub.add_parser("move", help="move an idle agent to another account, same conversation")
     move_cmd.add_argument("address")
     move_cmd.add_argument("name")
@@ -1325,15 +1462,16 @@ def build_parser():
 
 def main(argv=None):
     options = build_parser().parse_args(argv)
-    if options.command == "run":
+    if options.command in ("run", "run-default"):
         args = options.args
         if args and args[0] == "--":
             args = args[1:]
-        run(options.kind, options.name, args)
+        name = default_name(options.kind) if options.command == "run-default" else options.name
+        run(options.kind, name, args)
         return
     try:
         if options.command == "list":
-            rows = list_accounts(with_usage=not options.no_usage)
+            rows = list_accounts(with_usage=not options.no_usage, kind_filter=options.kind)
             if options.json:
                 print(json.dumps(rows))
             else:
@@ -1344,7 +1482,7 @@ def main(argv=None):
                     else:
                         print(f"{r['kind']:7}{r['name']:24}{u['state']:11}session {u['session']}  week {u['week']}")
         elif options.command == "which":
-            found = which()
+            found = which(options.kind)
             if options.json:
                 print(json.dumps(found))
             else:

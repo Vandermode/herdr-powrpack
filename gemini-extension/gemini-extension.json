@@ -1,0 +1,5 @@
+{
+  "name": "herdr-switchr",
+  "version": "1.0.0",
+  "description": "Report Gemini session state to its Herdr terminal."
+}

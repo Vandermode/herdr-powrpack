@@ -132,7 +132,7 @@ class UsageTests(unittest.TestCase):
             switchr.add("claude", "work")
             with patch.object(switchr, "usage", side_effect=RuntimeError("boom")):
                 rows = switchr.list_accounts()
-            self.assertEqual(len(rows), 3)
+            self.assertEqual(len(rows), 4)
             self.assertEqual(rows[0]["usage"]["state"], "unknown")
 
     def test_renew_writes_rotated_token(self):
@@ -186,7 +186,7 @@ class UsageTests(unittest.TestCase):
             rows = switchr.list_accounts()
             self.assertEqual([(r["kind"], r["name"], r["main"]) for r in rows],
                              [("claude", "main", True), ("claude", "work", False),
-                              ("codex", "main", True)])
+                              ("codex", "main", True), ("gemini", "main", True)])
             self.assertEqual(rows[0]["usage"]["state"], "logged-out")
             self.assertTrue(rows[1]["pending"])
 
@@ -238,23 +238,24 @@ class UsageTests(unittest.TestCase):
             rows = json.loads(out.getvalue())
             self.assertEqual([(r["kind"], r["name"], r["main"], r["pending"], r["usage"]) for r in rows],
                              [("claude", "main", True, False, None), ("claude", "work", False, False, None),
-                              ("codex", "main", True, False, None)])
+                              ("codex", "main", True, False, None), ("gemini", "main", True, False, None)])
 
     def test_list_asks_every_account_at_once(self):
         """One hung account must not hold up the others: all are asked in parallel."""
         with sandbox():
             self.confirmed("claude", "work")
             self.confirmed("codex", "work")
-            together = threading.Barrier(4, timeout=5)  # sequential calls would never meet
+            together = threading.Barrier(5, timeout=5)  # sequential calls would never meet
 
             def fake(kind, name):
                 together.wait()
                 return {"session": 1, "week": 2, "resets": None, "state": "ok"}
             with patch.object(switchr, "usage", side_effect=fake):
                 rows = switchr.list_accounts()
-            self.assertEqual([r["usage"]["state"] for r in rows], ["ok"] * 4)
+            self.assertEqual([r["usage"]["state"] for r in rows], ["ok"] * 5)
             self.assertEqual([(r["kind"], r["name"]) for r in rows],
-                             [("claude", "main"), ("claude", "work"), ("codex", "main"), ("codex", "work")])
+                             [("claude", "main"), ("claude", "work"), ("codex", "main"), ("codex", "work"),
+                              ("gemini", "main")])
 
     def test_usage_request_gives_up_after_four_seconds(self):
         with sandbox() as root:

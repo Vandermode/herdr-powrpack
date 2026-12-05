@@ -48,7 +48,7 @@ switched on or off from one control panel.**
 ## Install
 
 ```bash
-git clone https://github.com/g00rek/herdr-powrpack ~/Projects/herdr-powrpack
+git clone https://github.com/Vandermode/herdr-powrpack ~/Projects/herdr-powrpack
 ~/Projects/herdr-powrpack/install.py
 ```
 
@@ -123,7 +123,7 @@ Switching Spacr off puts Herdr's own list back.
 
 ### Switchr
 
-Run each Claude Code or Codex agent on the account you choose, side by side,
+Run each Claude Code, Codex or Gemini agent on the account you choose, side by side,
 without logging out of anything. All accounts are equal: the one you were
 already logged in with (Switchr calls it `main` until you rename it) is never
 touched, and every other account is one you add.
@@ -152,11 +152,37 @@ right-press menu; switching it off puts Herdr's own list back.
   Switchr page to pick one of the terminal's six colours; the colours follow
   the theme.
 
-Every extra account shares instructions, memory, skills, settings and history
+Every extra Claude or Codex account shares instructions, memory, skills, settings and history
 with the main one; only the login is its own. So a moved agent keeps all of it.
 User-wide changes made inside an extra-account session (a new MCP server, a
 trusted folder, a setting changed from inside it) don't stick — make them from
 a main-account session.
+
+**Gemini accounts on this computer and remote Linux servers.** Open **Powr Pack → Switchr**
+in the workspace where you want the account. The page shows the machine name.
+Choose **Add Gemini account**, enter a short alias, and choose **Login with Google**.
+For a server login, open the displayed link in your own browser and enter the
+authorization code in that server's Gemini terminal. After signing in, type
+`/quit` to finish adding the account. Use **Start** on its row or, on a
+server, **+ → Gemini · Switchr** to launch that server's default account.
+Right-click a Switchr-launched Gemini agent in **Agents** to move its saved
+conversation to another account on the same machine once it is idle.
+Each machine keeps its own account list and Google credentials. Gemini
+profiles on one machine share its project history; settings and credentials
+stay per profile. Use `/stats` inside Gemini for usage.
+
+To add a remote server, install this fork on the desktop and connect the
+server in Herdr. On the server, put `hc`, `node` and `gemini` on PATH,
+then run the following as the user that owns its Herdr terminals:
+
+```sh
+git clone https://github.com/Vandermode/herdr-powrpack ~/.local/share/herdr-powrpack
+python3 ~/.local/share/herdr-powrpack/scripts/install-remote-switchr.py
+```
+
+The installer creates `~/.local/bin/herdr-switchr`. Keep that directory
+on your login shell's PATH for the **+** menu. After updating the checkout
+or changing Node installations, rerun the installer to refresh its paths.
 
 Codex moving was tested only with the native Codex binary. A Codex installed
 through npm (a node wrapper) is not recognised yet; moving it then refuses and

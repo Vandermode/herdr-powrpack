@@ -34,7 +34,7 @@ class AccountTests(unittest.TestCase):
             with self.assertRaises(switchr.SwitchrError):
                 switchr.add("claude", "main")  # taken by the main account
             with self.assertRaises(switchr.SwitchrError):
-                switchr.add("gemini", "ok")
+                switchr.add("unsupported", "ok")
             entry = switchr.add("claude", "work")
             self.assertTrue(entry["pending"])
             self.assertTrue(Path(entry["home"]).is_dir())
@@ -147,7 +147,8 @@ class AccountTests(unittest.TestCase):
             switchr.sync_programs()
             data = json.loads(path.read_text())
             self.assertEqual(data["other"], 1)
-            self.assertEqual(set(data["programs"]), {"lazygit", "switchr-claude-work"})
+            self.assertEqual(set(data["programs"]), {"lazygit", "switchr-gemini--default", "switchr-remote-gemini",
+                                                    "switchr-claude-work"})
             self.assertEqual(data["programs"]["switchr-claude-work"], {
                 "name": "Claude \u00b7 work",
                 "run": [str(Path(switchr.__file__).resolve()), "run", "claude", "work"]})
@@ -176,7 +177,7 @@ class AccountTests(unittest.TestCase):
             self.assertIn("switchr-claude-main", programs)
             self.assertNotIn("switchr-claude-work", programs)
             self.assertEqual([r["name"] for r in switchr.list_accounts(with_usage=False) if r["default"]],
-                             ["work", "spare"])
+                             ["work", "spare", "main"])
             switchr.set_default("claude", "main")
             programs = json.loads(path.read_text())["programs"]
             self.assertEqual(programs["claude"], {"tile": "#000"})
@@ -237,8 +238,10 @@ class AccountTests(unittest.TestCase):
     def test_sync_programs_creates_missing_file(self):
         with sandbox():
             switchr.sync_programs()
-            self.assertEqual(json.loads((Path(os.environ["HERDR_APP_HOME"]) / "programs.json").read_text()),
-                             {"programs": {}})
+            programs = json.loads((Path(os.environ["HERDR_APP_HOME"]) / "programs.json").read_text())["programs"]
+            self.assertEqual(programs["switchr-gemini--default"]["run"],
+                             [str(Path(switchr.__file__).resolve()), "run", "gemini", "main"])
+            self.assertEqual(programs["switchr-remote-gemini"]["run"], ["herdr-switchr", "run-default", "gemini"])
 
     def test_guard_refuses_main_inside_main_and_outside_data(self):
         with sandbox() as root:
