@@ -24,11 +24,11 @@ class GeminiAccounts(unittest.TestCase):
             with patch.object(switchr.subprocess, "run") as proc, \
                     patch.object(switchr, "confirm", return_value={"email": "test@example.test"}):
                 switchr.login("codex", "work")
-                self.assertEqual(proc.call_args.args[0], ["codex", "login", "--device-auth"])
+                self.assertEqual(proc.call_args.args[0], ["codex", *switchr.CODEX_PROFILE_FLAGS, "login", "--device-auth"])
                 self.assertEqual(proc.call_args.kwargs["env"]["CODEX_HOME"], entry["home"])
             with patch.object(switchr.os, "execvpe") as launch:
                 switchr.run("codex", "work", [])
-                self.assertEqual(launch.call_args.args[1], ["codex", "--no-daemon"])
+                self.assertEqual(launch.call_args.args[1], ["codex", *switchr.CODEX_PROFILE_FLAGS, "--no-daemon"])
                 self.assertEqual(launch.call_args.args[2]["CODEX_HOME"], entry["home"])
 
     def test_server_lists_only_its_gemini_accounts_and_leaves_desktop_menu_alone(self):
@@ -55,16 +55,19 @@ class GeminiAccounts(unittest.TestCase):
         with sandbox() as root:
             main = switchr.main_home("gemini")
             main.mkdir()
-            (main / "oauth_creds.json").write_text("{}")
+            (main / "oauth_creds.json").write_text('{"refresh_token":"fixture"}')
             (main / "google_accounts.json").write_text('{"active":"main@example.test"}')
             entry = switchr.add("gemini", "work")
             config = Path(entry["home"]) / ".gemini"
-            self.assertEqual((config / "tmp").resolve(), main / "tmp")
+            self.assertFalse((config / "tmp").is_symlink())
+            shared = switchr.gemini.chats_for(config, main, Path.cwd())
+            self.assertEqual((switchr.gemini.project_dir(config, Path.cwd()) / "chats").resolve(), shared)
+            self.assertNotEqual((config / "tmp").resolve(), main / "tmp")
             self.assertFalse((config / "oauth_creds.json").exists())
             self.assertFalse((config / "google_accounts.json").exists())
             (config / "google_accounts.json").write_text('{"active":"work@example.test"}')
             self.assertIsNone(switchr.identity("gemini", entry["home"]))
-            (config / "oauth_creds.json").write_text("{}")
+            (config / "oauth_creds.json").write_text('{"refresh_token":"fixture"}')
             switchr.confirm("gemini", "work")
             self.assertEqual(switchr.usage("gemini", "work")["state"], "signed-in")
             switchr.set_default("gemini", "work")
@@ -75,7 +78,7 @@ class GeminiAccounts(unittest.TestCase):
             with patch.dict(os.environ, {"GOOGLE_APPLICATION_CREDENTIALS": "/elsewhere"}):
                 env = switchr.account_environment("gemini", entry)
                 self.assertEqual(env["GEMINI_CLI_HOME"], entry["home"])
-                self.assertNotIn("GOOGLE_APPLICATION_CREDENTIALS", env)
+                self.assertEqual(env["GOOGLE_APPLICATION_CREDENTIALS"], "")
                 self.assertEqual(env["GEMINI_FORCE_FILE_STORAGE"], "true")
             switchr.rename("gemini", "work", "office")
             switchr.remove("gemini", "office")
@@ -96,19 +99,25 @@ class GeminiAccounts(unittest.TestCase):
     def test_move_uses_active_session_and_drops_original_prompt(self):
         sid = "01234567-89ab-4cde-8fab-0123456789ab"
         calls = []
-        infos = iter([terminal(10, "gemini", ["gemini", "-m", "sample", "-i", "old prompt"]),
+        source = terminal(10, "gemini", ["gemini", "-m", "sample", "-i", "old prompt"])
+        infos = iter([source, source,
                       terminal(11, "bash"), terminal(12, "gemini")])
 
         def fake_hc(args):
             calls.append(args)
             if args[0] == "get":
-                return next(infos)
+                info = next(infos)
+                info["foreground"]["cwd"] = str(Path.cwd())
+                return info
             return {}
 
-        with patch.object(switchr, "_hc", side_effect=fake_hc), \
+        with sandbox(), patch.object(switchr, "_hc", side_effect=fake_hc), \
                 patch.object(switchr, "account", return_value={"name": "work"}), \
-                patch.object(switchr, "_gemini_session_id", return_value=sid), \
-                patch.object(switchr, "_gemini_has_history", return_value=True), \
-                patch.object(switchr, "account_of", side_effect=[("gemini", "main"), ("gemini", "work")]):
+                patch.object(switchr, "identity", return_value={"email": "fixture@example.invalid"}), \
+                patch.object(switchr, "_gemini_record", return_value=sid), \
+                patch.object(switchr, "require_gemini_hooks"), \
+                patch.object(switchr, "process_start", return_value="123"), \
+                patch.object(switchr.gemini, "saved", return_value=True), \
+                patch.object(switchr, "account_of", side_effect=lambda pid, kind: (kind, "main" if pid == 10 else "work")):
             self.assertTrue(switchr.move("t1", "work")["ok"])
         self.assertEqual(shlex.split(calls[-2][2])[1:], ["run", "gemini", "work", "--", "-m", "sample", "--resume", sid])

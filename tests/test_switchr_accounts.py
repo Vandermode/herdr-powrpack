@@ -314,7 +314,8 @@ class IdentityTests(unittest.TestCase):
 
             def fake(h):
                 seen.append(h)
-                return {"loggedIn": True, "email": "a@b.c", "orgId": "org-1"}
+                return {"loggedIn": True, "email": "a@b.c", "orgId": "org-1",
+                        "authMethod": "claude.ai", "apiProvider": "firstParty"}
             with patch.object(switchr, "_claude_auth_status", fake):
                 self.assertEqual(switchr.identity("claude", home), {"email": "a@b.c", "org": "org-1"})
                 self.assertEqual(seen, [home])

@@ -202,6 +202,7 @@ def swap_agents(node):
 
 
 def setup_switchr():
+    switchr.migrate_hooks()
     ok, sentence = agents_patch.make_copy(HOME, herdr_app)
     say(sentence)
     try:

@@ -176,9 +176,21 @@ authorization code in that server's Gemini terminal. After signing in, type
 server, **+ → Gemini · Switchr** to launch that server's default account.
 Right-click a Switchr-launched Gemini agent in **Agents** to move its saved
 conversation to another account on the same machine once it is idle.
-Each machine keeps its own account list and Google credentials. Gemini
-profiles on one machine share its project history; settings and credentials
-stay per profile. Use `/stats` inside Gemini for usage.
+Each machine keeps its own account list and credentials. Switchr uses
+subscription sign-in for Claude, ChatGPT sign-in for Codex and Google sign-in
+for Gemini. Check the named configuration file if a launch reports a
+conflicting provider. Gemini profiles share the current project's saved chats.
+Shell history, logs, memory, settings and credentials stay in each profile.
+Use `/stats` inside Gemini for usage.
+
+To enable Gemini's right-click account switch, run
+`~/.local/share/herdr-powrpack/switchr.py hooks enable` on the machine that
+owns the terminal. On a remote installation use
+`~/.local/bin/herdr-switchr hooks enable`. This installs a verified copy of
+the lifecycle hook, replaces the old checkout link and migrates registered
+profiles to private runtime directories. Repeat the command after a hook
+package update. Start a fresh Gemini terminal through Switchr to activate it.
+`hooks disable` removes the managed hooks from every registered profile.
 
 To add a remote server, install this fork on the desktop and connect the
 server in Herdr. On the server, put `hc`, `node`, `gemini` and any

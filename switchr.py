@@ -28,6 +28,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+import switchr_gemini as gemini
+from switchr_profile import CODEX_ENDPOINTS, SwitchrError, profile_env, validate_profile
+
 # ---------------------------------------------------------------- constants
 
 KINDS = ("claude", "codex", "gemini")
@@ -180,7 +183,7 @@ def set_default(kind, name):
 
 def save_registry(reg):
     directory = data_dir()
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".accounts-")
     try:
         with os.fdopen(fd, "w") as handle:
@@ -207,10 +210,6 @@ def account(kind, name):
         if entry.get("kind") == kind and entry.get("name") == name:
             return entry
     return None
-
-
-class SwitchrError(Exception):
-    """A refusal the person should read; the CLI prints it and exits non-zero."""
 
 
 # ------------------------------------------------------------------- homes
@@ -280,21 +279,14 @@ def prepare_home(kind, home):
     """Make `home` an extra account folder that mirrors main except the login."""
     home = Path(home)
     _guard_home(kind, home)
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    gemini.directory(data_dir())
+    gemini.directory(home.parent)
+    gemini.directory(home)
     main = main_home(kind)
     if kind == "gemini":
-        # GEMINI_CLI_HOME is a parent of .gemini. Only share project history;
-        # auth settings, OAuth files and encrypted keychains stay per account.
-        config = home / ".gemini"
-        config.mkdir(mode=0o700, exist_ok=True)
-        history = main / "tmp"
-        history.mkdir(mode=0o700, parents=True, exist_ok=True)
-        local = config / "tmp"
-        try:
-            local.symlink_to(history, target_is_directory=True)
-        except FileExistsError:
-            if not local.is_symlink() or local.resolve() != history.resolve():
-                raise SwitchrError(f"Gemini history already exists at {local}; leaving it in place")
+        with gemini.storage_lock(data_dir()):
+            gemini.private_tmp(home / ".gemini", main)
+            gemini.retire_legacy_hook(home / ".gemini")
         return
     for link in home.iterdir():
         if link.is_symlink() and not link.exists():
@@ -329,37 +321,44 @@ def _jwt_payload(token):
     return data if isinstance(data, dict) else {}
 
 
-def _claude_auth_status(home):
+def _claude_auth_status(home, cwd=None):
     """Run `claude auth status` for `home` (None = main). The one seam tests stub."""
-    env = dict(os.environ)
-    if home is None:
-        env.pop(ENV["claude"], None)
-    else:
-        env[ENV["claude"]] = str(home)
+    env = profile_env("claude", home)
     try:
         out = subprocess.run(["claude", "auth", "status"], env=env, capture_output=True,
-                             text=True, timeout=60)
+                             text=True, cwd=cwd, timeout=15, stdin=subprocess.DEVNULL)
         data = json.loads(out.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return data if isinstance(data, dict) else None
 
 
+def claude_profile_status(status):
+    if not status or type(status.get("loggedIn")) is not bool:
+        raise SwitchrError("Could not verify Claude's effective login")
+    if (status.get("apiProvider") != "firstParty" or
+            (status["loggedIn"] and status.get("authMethod") not in ("claude.ai", "oauth"))):
+        raise SwitchrError("Switchr requires a first-party Claude subscription login")
+    return status
+
+
 def identity(kind, home):
     """{"email", "org"} of the login in `home` (None = main), or None when logged out."""
+    verified = validate_profile(kind, home, Path.cwd())
     if kind == "gemini":
         config = Path(home) / ".gemini" if home else main_home(kind)
         try:
             email = json.loads((config / "google_accounts.json").read_text()).get("active")
         except (OSError, ValueError, AttributeError):
             return None
-        if not any((config / file).is_file() for file in ("oauth_creds.json", "gemini-credentials.json")):
+        if not verified:
             return None
         return {"email": email.strip().casefold(), "org": None} if isinstance(email, str) and email.strip() else None
     if kind == "claude":
         status = _claude_auth_status(home)
         if not status or not status.get("loggedIn"):
             return None
+        claude_profile_status(status)
         return {"email": status.get("email"), "org": status.get("orgId")}
     try:
         auth = json.loads(((Path(home) if home else main_home("codex")) / "auth.json").read_text())
@@ -613,24 +612,28 @@ def sync_programs():
 def login(kind, name):
     """Add `name` if new, run the agent's own login in its home, then confirm."""
     _check_kind(kind)
+    _check_name(name)
     entry = account(kind, name)
     if entry is not None and entry.get("main"):
         raise SwitchrError("the main account is logged in through the agent itself, not Switchr")
     if entry is not None and not entry.get("pending"):
         raise SwitchrError(f"{name} is already logged in; remove it first to log in again.")
+    login_home = entry["home"] if entry else data_dir() / kind / name
     if entry is None:
         entry = add(kind, name)
+    else:
+        prepare_home(kind, entry["home"])
+    validate_profile(kind, login_home, login_home)
     argv = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"], "gemini": ["gemini"]}[kind]
     if kind == "codex" and os.environ.get("SWITCHR_REMOTE") == "1":
         argv.append("--device-auth")
+    if kind == "codex":
+        argv[1:1] = CODEX_PROFILE_FLAGS
     env = account_environment(kind, entry)
     if kind == "gemini":
         print("Choose Sign in with Google in Gemini. After sign-in, enter /quit to finish adding the account.", flush=True)
     try:
-        if kind == "gemini":
-            subprocess.run(argv, env=env, cwd=entry["home"])
-        else:
-            subprocess.run(argv, env=env)
+        subprocess.run(argv, env=env, cwd=entry["home"])
     except OSError as error:
         raise SwitchrError(f"cannot start {argv[0]}: {error}")
     done = confirm(kind, name)
@@ -849,6 +852,7 @@ def usage(kind, name, renew=True):
         raise SwitchrError(f"no {kind} account named {name!r}")
     if kind == "gemini" or os.environ.get("SWITCHR_REMOTE") == "1":
         return _blank("signed-in" if identity(kind, entry.get("home")) else "logged-out")
+    validate_profile(kind, entry.get("home"), Path.cwd())
     key = f"{kind}/{name}"
     cached = _cache_load().get(key)
     if cached and time.time() - cached.get("at", 0) < CACHE_SECONDS:
@@ -948,19 +952,76 @@ def launch_argv(kind, name, args):
 
 
 def account_environment(kind, entry):
-    env = dict(os.environ)
-    if entry.get("main"):
-        env.pop(ENV[kind], None)
-    else:
-        env[ENV[kind]] = entry["home"]
-        if kind == "gemini":
-            # Keep OAuth and the optional encrypted file backend scoped to this
-            # CLI home; inherited API keys or ADC must not select another user.
-            env["GEMINI_FORCE_FILE_STORAGE"] = "true"
-            for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
-                        "GOOGLE_CLOUD_ACCESS_TOKEN", "GOOGLE_GENAI_USE_GCA", "GOOGLE_GENAI_USE_VERTEXAI"):
-                env.pop(key, None)
-    return env
+    return profile_env(kind, entry.get("home"))
+
+
+def gemini_profiles():
+    main = main_home("gemini")
+    profiles = [main]
+    for entry in load_registry()["accounts"]:
+        if entry.get("kind") == "gemini":
+            profiles.append(_guard_home("gemini", entry["home"]) / ".gemini")
+    return profiles
+
+
+def migrate_hooks():
+    profiles = gemini_profiles()
+    if any(os.path.lexists(config / "extensions/herdr-switchr") or (config / "tmp").is_symlink() for config in profiles):
+        with gemini.storage_lock(data_dir()):
+            for config in profiles:
+                gemini.retire_legacy_hook(config)
+                if (config / "tmp").is_symlink():
+                    gemini.private_tmp(config, main_home("gemini"))
+
+
+def manage_hooks(enable):
+    profiles = gemini_profiles()
+    with gemini.storage_lock(data_dir()):
+        marker = data_dir() / "gemini-hooks-enabled"
+        for config in profiles:
+            gemini.private_tmp(config, main_home("gemini"))
+            gemini.install_snapshot(config, enable, update=True)
+        if enable:
+            with tempfile.NamedTemporaryFile(mode="w", dir=marker.parent, delete=False) as f:
+                f.write(gemini.DIGEST)
+            os.replace(f.name, marker)
+        else:
+            marker.unlink(missing_ok=True)
+
+
+def require_gemini_hooks(config):
+    enabled = data_dir() / "gemini-hooks-enabled"
+    if (not enabled.is_file() or enabled.is_symlink() or enabled.stat().st_uid != os.getuid()
+            or enabled.stat().st_mode & 0o022 or enabled.read_text() != gemini.DIGEST):
+        raise SwitchrError("Enable the reviewed Gemini hooks with switchr hooks enable")
+    gemini.install_snapshot(config, True)
+
+
+def start_gemini(env, entry):
+    main = main_home("gemini")
+    config = Path(entry["home"]) / ".gemini" if entry.get("home") else main
+    project = Path.cwd().resolve()
+    with gemini.storage_lock(data_dir()):
+        gemini.retire_legacy_hook(config)
+        gemini.chats_for(config, main, project)
+        enabled = data_dir() / "gemini-hooks-enabled"
+        if not (env.get("HC_TERMINAL_ID") and os.isatty(1) and enabled.is_file()):
+            return
+        require_gemini_hooks(config)
+        runtime = gemini.directory(data_dir() / "runtime")
+    binary = shutil.which("gemini", path=env.get("PATH"))
+    if not binary:
+        raise SwitchrError("Gemini CLI is unavailable")
+    env.update(SWITCHR_GEMINI_PID=str(os.getpid()), SWITCHR_GEMINI_START=process_start(os.getpid()),
+               SWITCHR_GEMINI_BINARY=os.path.realpath(binary), SWITCHR_GEMINI_PROJECT=str(project),
+               SWITCHR_GEMINI_NODE=os.path.realpath(shutil.which("node", path=env.get("PATH")) or "/dev/null"),
+               SWITCHR_GEMINI_RUNTIME=str(runtime), SWITCHR_GEMINI_TTY=os.ttyname(1), SWITCHR_GEMINI_RUN=uuid.uuid4().hex)
+
+
+CODEX_PROFILE_FLAGS = ["-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
+                       "-c", 'cli_auth_credentials_store="file"']
+for _key, _url in CODEX_ENDPOINTS.items():
+    CODEX_PROFILE_FLAGS.extend(["-c", f'{_key}="{_url}"'])
 
 
 def run(kind, name, args):
@@ -976,16 +1037,13 @@ def run(kind, name, args):
         except (SwitchrError, OSError) as error:
             raise SystemExit(f"switchr: {error}")
     env = account_environment(kind, entry)
-    if kind == "gemini" and env.get("HC_TERMINAL_ID") and os.isatty(1):
-        config = main_home(kind) if entry.get("main") else Path(entry["home"]) / ".gemini"
-        extensions = config / "extensions"
-        extensions.mkdir(parents=True, exist_ok=True)
-        extension = extensions / "herdr-switchr"
-        try:
-            extension.symlink_to(Path(__file__).resolve().parent / "gemini-extension", target_is_directory=True)
-        except FileExistsError:
-            pass
-        env.update(SWITCHR_GEMINI_TTY=os.ttyname(1), SWITCHR_GEMINI_RUN=uuid.uuid4().hex)
+    validate_profile(kind, entry.get("home"), Path.cwd(), args)
+    if kind == "codex":
+        argv[1:1] = CODEX_PROFILE_FLAGS
+    if kind == "claude":
+        claude_profile_status(_claude_auth_status(entry.get("home")))
+    if kind == "gemini":
+        start_gemini(env, entry)
     try:
         os.execvpe(argv[0], argv, env)
     except OSError as error:
@@ -1143,9 +1201,9 @@ def which(kind_filter=None):
 CLI_OPTIONS = {
     "gemini": {
         "VALUE": {"-m", "--model", "-p", "--prompt", "-i", "--prompt-interactive", "--approval-mode",
-                  "--session-id", "--session-file", "-o", "--output-format"},
-        "MANY": {"--include-directories", "--extensions", "-e", "--policy", "--admin-policy",
+                  "--session-id", "--session-file", "-o", "--output-format", "--include-directories", "--extensions", "-e", "--policy", "--admin-policy",
                  "--allowed-mcp-server-names", "--allowed-tools"},
+        "MANY": set(),
         "MAYBE": {"-r", "--resume"},
         "FLAG": {"-d", "--debug", "-s", "--sandbox", "--screen-reader", "--raw-output",
                  "--accept-raw-output-risk", "--skip-trust", "-y", "--yolo"},
@@ -1194,6 +1252,8 @@ def resume_argv(kind, argv, session):
     word may be its value or a prompt."""
     table = CLI_OPTIONS[kind]
     args = list(argv[1:])
+    if kind == "codex" and args[:len(CODEX_PROFILE_FLAGS)] == CODEX_PROFILE_FLAGS:
+        del args[:len(CODEX_PROFILE_FLAGS)]
     kept = []
     i = 0
     while i < len(args):
@@ -1205,6 +1265,13 @@ def resume_argv(kind, argv, session):
             continue  # a prompt, or codex's `resume [ID]`
         name, has_value = arg.split("=", 1)[0], "=" in arg
         values = []
+        if kind == "gemini":
+            if name not in table["VALUE"] | table["MAYBE"] | table["FLAG"]:
+                raise SwitchrError(f"unsupported Gemini option {name!r}")
+            if name in table["FLAG"] and has_value:
+                raise SwitchrError(f"ambiguous Gemini boolean option {name!r}")
+            if name in table["VALUE"] and not has_value and (i == len(args) or args[i].startswith("-")):
+                raise SwitchrError(f"missing or ambiguous value for {name}")
         if not has_value:
             if name in table["VALUE"]:
                 values, i = args[i:i + 1], i + 1
@@ -1292,33 +1359,25 @@ def _result(ok, message):
     return {"ok": ok, "message": message}
 
 
-def _gemini_session_id(pid):
-    # A launch nonce ties the ID Gemini reports to this exact process tree.
-    # Two terminals can run the same account in the same project.
+def process_start(pid):
+    return _proc_path(pid, "stat").read_text().rsplit(") ", 1)[1].split()[19]
+
+
+def _gemini_record(pid, project):
     try:
         raw = _proc_path(pid, "environ").read_bytes().split(b"\0")
         key = next((k.removeprefix(b"SWITCHR_GEMINI_RUN=") for k in raw if k.startswith(b"SWITCHR_GEMINI_RUN=")), b"")
         if not re.fullmatch(b"[0-9a-f]{32}", key):
             return None
-        sid = (data_dir() / "runtime" / (key.decode() + ".session")).read_text()
-        return str(uuid.UUID(sid))
-    except (OSError, ValueError):
+        info = json.loads((data_dir() / "runtime" / (key.decode() + ".session")).read_text())
+        if (str(Path(project).resolve(strict=True)) != info["project"]
+                or pid not in (info["owner"], info["worker"])
+                or process_start(info["owner"]) != info["start"]
+                or process_start(info["worker"]) != info["worker_start"]):
+            return None
+        return str(uuid.UUID(info["session"]))
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
         return None
-
-
-def _gemini_has_history(sid):
-    chats = main_home("gemini") / "tmp"
-    for file in chats.glob(f"*/chats/session-*-{sid[:8]}.json*"):
-        if file.suffix not in (".json", ".jsonl"):
-            continue
-        try:
-            with file.open() as handle:
-                meta = json.loads(handle.readline()) if file.suffix == ".jsonl" else json.load(handle)
-            if isinstance(meta, dict) and meta.get("sessionId") == sid:
-                return True
-        except (OSError, ValueError):
-            continue
-    return False
 
 
 def _wait(address, done, seconds):
@@ -1359,13 +1418,22 @@ def move(address, name):
     if target.get("pending"):
         return _result(False, f"{name} is not logged in yet.")
     pid = foreground.get("pid")
+    try:
+        source_start = process_start(pid)
+    except (OSError, IndexError, ValueError):
+        return _result(False, "Could not verify the foreground process lifetime.")
     current = account_of(pid, kind) if pid else None
     if current is None:
         return _result(False, "Could not tell which account it is on, so it was left alone.")
     if current[1] == name:
         return _result(False, f"It is already on {name}.")
     # No conversation yet: it starts again, empty, on the other account.
-    session = _gemini_session_id(pid) if kind == "gemini" else session_of(kind, pid)
+    project = foreground.get("cwd")
+    if not project or not os.path.isabs(project):
+        if kind == "gemini":
+            return _result(False, "Could not verify the project for this Gemini session.")
+        project = os.getcwd()
+    session = _gemini_record(pid, project) if kind == "gemini" else session_of(kind, pid)
     remote_cli = os.environ.get("SWITCHR_REMOTE") == "1" and kind in ("claude", "codex")
     if remote_cli:
         store = "sessions" if kind == "codex" else "projects"
@@ -1375,8 +1443,18 @@ def move(address, name):
             return _result(False, "No shared saved session could be verified. Use Start to open a new tab.")
         if identity(kind, target.get("home")) is None:
             return _result(False, f"{name} has no confirmed login. Sign in on the target account first.")
-    if kind == "gemini" and (not session or not _gemini_has_history(session)):
-        return _result(False, "Gemini has no verified saved session to move. Open the target account from + and choose /resume.")
+    if kind == "gemini":
+        if not session:
+            return _result(False, "No verified session from the foreground Gemini process.")
+        config = Path(target["home"]) / ".gemini" if target.get("home") else main_home(kind)
+        try:
+            with gemini.storage_lock(data_dir()):
+                require_gemini_hooks(config)
+                chats = gemini.chats_for(config, main_home(kind), project)
+                if not gemini.saved(chats, Path(project).resolve(), session):
+                    return _result(False, "No matching saved conversation in this Gemini project.")
+        except (OSError, SwitchrError) as error:
+            return _result(False, str(error))
     argv = foreground.get("argv") or [AGENT[kind]]
     if kind == "gemini" and _program(argv[0]) in ("node", "nodejs"):
         binary = shutil.which("gemini")
@@ -1389,14 +1467,29 @@ def move(address, name):
         return _result(False, "Resume this Gemini conversation from its worktree. The agent is still running.")
     try:
         args = resume_argv(kind, argv, session)
-    except SwitchrError as error:
+        account_environment(kind, target)
+        if target.get("home"):
+            prepare_home(kind, target["home"])
+        validate_profile(kind, target.get("home"), project, args)
+        if kind == "claude" and not claude_profile_status(_claude_auth_status(target.get("home"), project))["loggedIn"]:
+            raise SwitchrError("Sign in on the destination Claude account before moving")
+        if kind == "gemini" and identity(kind, target.get("home")) is None:
+            raise SwitchrError("Sign in on the destination Gemini account before moving")
+    except (OSError, SwitchrError) as error:
         return _result(False, f"Not moved: {error}. Nothing was changed.")
     launcher = os.environ.get("SWITCHR_LAUNCHER") or str(Path(__file__).resolve())
     line = shlex.join([launcher, "run", kind, name, "--", *args])
     try:
+        latest = _hc(["get", address])
+        fg = latest.get("foreground") or {}
+        if (fg.get("pid") != pid or agent_kind(fg) != kind or fg.get("cwd") != foreground.get("cwd")
+                or (latest.get("status") or {}).get("state") not in ("idle", "done", "error")
+                or process_start(pid) != source_start or account_of(pid, kind) != current
+                or (_gemini_record(pid, project) if kind == "gemini" else session_of(kind, pid)) != session):
+            return _result(False, "The foreground agent or session changed while checking the target. Try again when idle.")
         _hc(["send", address, QUIT[kind]])
         quit_ok, info = _wait(address, lambda i: _is_shell(i.get("foreground")), QUIT_WAIT)
-    except SwitchrError as error:
+    except (OSError, IndexError, ValueError, SwitchrError) as error:
         return _result(False, f"Could not quit the agent: {error}")
     if not quit_ok:
         still = info.get("foreground") or {}
@@ -1423,7 +1516,7 @@ def move(address, name):
         if (account_of(fg["pid"], kind) or (None, None))[1] != name:
             return False
         if kind == "gemini":
-            return _gemini_session_id(fg["pid"]) == session
+            return _gemini_record(fg["pid"], fg.get("cwd")) == session
         if remote_cli and kind == "codex":
             return session_of(kind, fg["pid"]) == session
         return kind != "claude" or session is None or _claude_session_id(fg["pid"]) == session
@@ -1446,6 +1539,8 @@ def move(address, name):
 def build_parser():
     parser = argparse.ArgumentParser(prog="switchr")
     sub = parser.add_subparsers(dest="command", required=True)
+    hooks = sub.add_parser("hooks", help="explicitly install or remove reviewed Gemini status hooks")
+    hooks.add_argument("action", choices=("enable", "disable", "migrate"))
     run_cmd = sub.add_parser("run", help="start an agent on an account")
     run_cmd.add_argument("kind", choices=KINDS)
     run_cmd.add_argument("name")
@@ -1495,10 +1590,18 @@ def main(argv=None):
         if args and args[0] == "--":
             args = args[1:]
         name = default_name(options.kind) if options.command == "run-default" else options.name
-        run(options.kind, name, args)
+        try:
+            run(options.kind, name, args)
+        except (SwitchrError, OSError) as error:
+            return f"switchr: {error}"
         return
     try:
-        if options.command == "list":
+        if options.command == "hooks":
+            if options.action == "migrate":
+                migrate_hooks()
+            else:
+                manage_hooks(options.action == "enable")
+        elif options.command == "list":
             rows = list_accounts(with_usage=not options.no_usage, kind_filter=options.kind)
             if options.json:
                 print(json.dumps(rows))

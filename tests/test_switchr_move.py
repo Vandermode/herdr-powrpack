@@ -32,8 +32,8 @@ def terminal(pid, name="claude", argv=None, state="idle", life="live"):
 class FakeHc:
     """Scripted `hc`: `gets` is consumed one per `get`; the last one repeats."""
 
-    def __init__(self, gets):
-        self.gets = list(gets)
+    def __init__(self, gets, pre_quit=None):
+        self.gets = [gets[0], pre_quit or gets[0], *gets[1:]]
         self.calls = []
 
     def __call__(self, args):
@@ -175,7 +175,10 @@ class ProcTests(unittest.TestCase):
 class MoveTests(unittest.TestCase):
     def setUp(self):
         self.clock = FakeClock()
-        for name, value in (("_clock", self.clock.time), ("_sleep", self.clock.sleep)):
+        def status(home, cwd=None):
+            return {"apiProvider": "firstParty", "loggedIn": True, "authMethod": "claude.ai"}
+        for name, value in (("_clock", self.clock.time), ("_sleep", self.clock.sleep),
+                            ("process_start", lambda pid: str(pid)), ("_claude_auth_status", status)):
             patcher = patch.object(switchr, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -199,6 +202,13 @@ class MoveTests(unittest.TestCase):
                 self.assertEqual(hc.sends(), [], state)
             hc = FakeHc([terminal(100, state="working")])
             self.assertEqual(self.run_move(hc, {})["message"], "Still working — try when it has finished.")
+
+    def test_busy_after_preflight_never_quits(self):
+        with sandbox():
+            self.confirm_bonus()
+            hc = FakeHc([terminal(100)], pre_quit=terminal(100, state="working"))
+            self.assertFalse(self.run_move(hc, {})["ok"])
+            self.assertEqual(hc.sends(), [])
 
     def test_move_refuses_same_unknown_and_pending_account(self):
         with sandbox():

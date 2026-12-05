@@ -5,6 +5,7 @@ import platform
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -36,6 +37,7 @@ def main():
         if directory not in bins:
             bins.append(directory)
     target.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([sys.executable, str(repo / "switchr.py"), "hooks", "migrate"], check=True)
     script = "\n".join((
         "#!/bin/sh", marker,
         "export PATH=" + shlex.quote(":".join(bins)) + ':"$PATH"',
