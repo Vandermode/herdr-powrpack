@@ -78,14 +78,14 @@ function callSwitchr(on, args, timeout) {
 }
 
 async function whichRows(on) {
-  const r = await callSwitchr(on, ["which", "--json", ...(on ? ["--kind", "gemini"] : [])], 10000);
+  const r = await callSwitchr(on, ["which", "--json"], 10000);
   if (r.code !== 0) throw new Error(failure(r, "Switchr could not see the agents."));
   return JSON.parse(r.stdout);
 }
 
 async function listRows(on, args, timeout) {
   try {
-    const r = await callSwitchr(on, ["list", "--json", ...(on ? ["--kind", "gemini"] : []), ...args], timeout);
+    const r = await callSwitchr(on, ["list", "--json", ...args], timeout);
     if (r.code !== 0) return { error: failure(r, "Switchr could not list the accounts.") };
     const rows = JSON.parse(r.stdout);
     return { rows: Array.isArray(rows) ? rows : [] };
@@ -442,7 +442,7 @@ export default class Powr extends View {
     this.asking = true;
     cx.spawn(async () => {
       try {
-        const remotes = agents().filter(a => a.app === "gemini" || a.app === "gemini-cli")
+        const remotes = agents().filter(a => ["claude-code", "codex", "gemini", "gemini-cli"].includes(a.app))
           .map(a => terminalRoute(a.address)?.on).filter(Boolean);
         const found = {};
         await Promise.all([null, ...new Set(remotes)].map(async (on) => {
@@ -942,9 +942,9 @@ export default class Powr extends View {
             div().text_size(11).text_color(t.dim).child("default"))))
         .child(div().text_size(12).text_color(t.dim).child(usageLine(account))));
     }
-    if (account.kind === "gemini" && !renaming) {
+    if ((this.accountMachine || account.kind === "gemini") && !renaming) {
       row.child(this.smallButton(t, `switchr-start-${key}`, account.pending ? "Finish login" : "Start",
-        () => this.accountTab([account.pending ? "login" : "run", account.kind, account.name], `Gemini · ${account.name}`)));
+        () => this.accountTab([account.pending ? "login" : "run", account.kind, account.name], `${KIND_NAMES[account.kind]} · ${account.name}`)));
     }
     if (account.default !== true && !account.pending) {
       row.child(this.smallButton(t, `switchr-default-${key}`, "Make default",
@@ -969,7 +969,7 @@ export default class Powr extends View {
         .child(this.accountsNote || "Checking…"));
     }
     if (this.accountsNote) page.child(div().pt(6).text_size(12).text_color(t.blocked).child(this.accountsNote));
-    for (const kind of this.accountMachine ? ["gemini"] : Object.keys(KIND_NAMES)) {
+    for (const kind of Object.keys(KIND_NAMES)) {
       page.child(this.section(t, `${KIND_NAMES[kind]} accounts`));
       for (const account of this.accounts.filter((a) => a.kind === kind)) {
         page.child(this.accountRow(t, account));
@@ -1053,7 +1053,7 @@ export default class Powr extends View {
     if (this.menuNote) return menu.child(note(this.menuNote, t.blocked));
     if (!agent) {
       return menu.child(note(this.menuAccounts === null ? "Checking…"
-        : this.route?.on ? "Choose a Gemini session started through Switchr on this server."
+        : this.route?.on ? "Choose a Claude, Codex or Gemini session started through Switchr on this server."
           : "Choose a Claude Code, Codex or Gemini agent on this computer."));
     }
     menu.child(div().px(6).pt(2).pb(4).text_size(11).text_color(t.dim)

@@ -10,6 +10,27 @@ from test_switchr_move import terminal
 
 
 class GeminiAccounts(unittest.TestCase):
+    def test_remote_dashboard_lists_all_three_without_polling_providers(self):
+        with sandbox(), patch.dict(os.environ, {"SWITCHR_REMOTE": "1"}), \
+                patch.object(switchr, "identity", return_value={"email": "test@example.test"}), \
+                patch.object(switchr, "_http", side_effect=AssertionError("remote quota request")):
+            rows = switchr.list_accounts()
+            self.assertEqual([(r["kind"], r["usage"]["state"]) for r in rows],
+                             [(k, "signed-in") for k in ("claude", "codex", "gemini")])
+
+    def test_remote_codex_login_and_run(self):
+        with sandbox(), patch.dict(os.environ, {"SWITCHR_REMOTE": "1"}):
+            entry = switchr.add("codex", "work")
+            with patch.object(switchr.subprocess, "run") as proc, \
+                    patch.object(switchr, "confirm", return_value={"email": "test@example.test"}):
+                switchr.login("codex", "work")
+                self.assertEqual(proc.call_args.args[0], ["codex", "login", "--device-auth"])
+                self.assertEqual(proc.call_args.kwargs["env"]["CODEX_HOME"], entry["home"])
+            with patch.object(switchr.os, "execvpe") as launch:
+                switchr.run("codex", "work", [])
+                self.assertEqual(launch.call_args.args[1], ["codex", "--no-daemon"])
+                self.assertEqual(launch.call_args.args[2]["CODEX_HOME"], entry["home"])
+
     def test_server_lists_only_its_gemini_accounts_and_leaves_desktop_menu_alone(self):
         with sandbox() as root, patch.dict(os.environ, {"SWITCHR_REMOTE": "1"}):
             switchr.add("gemini", "work")

@@ -148,6 +148,7 @@ class AccountTests(unittest.TestCase):
             data = json.loads(path.read_text())
             self.assertEqual(data["other"], 1)
             self.assertEqual(set(data["programs"]), {"lazygit", "switchr-gemini--default", "switchr-remote-gemini",
+                                                    "switchr-remote-claude", "switchr-remote-codex",
                                                     "switchr-claude-work"})
             self.assertEqual(data["programs"]["switchr-claude-work"], {
                 "name": "Claude \u00b7 work",

@@ -158,7 +158,15 @@ User-wide changes made inside an extra-account session (a new MCP server, a
 trusted folder, a setting changed from inside it) don't stick — make them from
 a main-account session.
 
-**Gemini accounts on this computer and remote Linux servers.** Open **Powr Pack → Switchr**
+**Accounts on remote Linux servers.** The remote Switchr page lists Claude,
+Codex and Gemini accounts on the selected server. Each account has a **Start**
+button. The **+** menu also has **Claude · Switchr**, **Codex · Switchr** and
+**Gemini · Switchr** to start each CLI on its server-side default account.
+Remote Codex uses device login and a dedicated CLI process. The remote panel
+shows login status without polling quota APIs. To move a conversation, use
+the Agents list after the CLI reports a status and saves the conversation.
+
+**Gemini sign-in on this computer and remote Linux servers.** Open **Powr Pack → Switchr**
 in the workspace where you want the account. The page shows the machine name.
 Choose **Add Gemini account** and enter a short alias. On first launch, Gemini may
 ask whether to trust the new account folder. Then choose **Sign in with Google**.
@@ -173,7 +181,8 @@ profiles on one machine share its project history; settings and credentials
 stay per profile. Use `/stats` inside Gemini for usage.
 
 To add a remote server, install this fork on the desktop and connect the
-server in Herdr. On the server, put `hc`, `node` and `gemini` on PATH,
+server in Herdr. On the server, put `hc`, `node`, `gemini` and any
+installed `claude` or `codex` executables on PATH,
 then run the following as the user that owns its Herdr terminals:
 
 ```sh

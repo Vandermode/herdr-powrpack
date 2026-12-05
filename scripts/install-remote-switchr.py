@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install Switchr's per-user launcher on a Linux Herdr machine."""
 import os
+import platform
 from pathlib import Path
 import shlex
 import shutil
@@ -15,9 +16,21 @@ def main():
     if target.is_symlink() or (target.exists() and marker not in target.read_text().splitlines()[:2]):
         sys.exit(f"An existing launcher occupies {target}")
     bins = []
-    for program in ("hc", "node", "gemini"):
+    # Prefer Codex's native foreground process so Herdr can identify its PID
+    # and verify the open rollout. npm normally interposes a Node launcher.
+    codex = shutil.which("codex")
+    if codex and Path(codex).resolve().name == "codex.js":
+        package = Path(codex).resolve().parents[1]
+        arch = platform.machine()
+        suffix = {"x86_64": "x64", "aarch64": "arm64"}.get(arch)
+        native = package / f"node_modules/@openai/codex-linux-{suffix}/vendor/{arch}-unknown-linux-musl/bin/codex"
+        if suffix and native.is_file() and os.access(native, os.X_OK):
+            bins.append(str(native.parent))
+    for program in ("hc", "claude", "codex", "node", "gemini"):
         executable = shutil.which(program)
         if not executable:
+            if program in ("claude", "codex"):
+                continue
             sys.exit(f"Put {program} on PATH and run the installer again.")
         directory = str(Path(executable).absolute().parent)
         if directory not in bins:

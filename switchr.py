@@ -560,8 +560,9 @@ def sync_programs():
     table = data.get("programs")
     table = table if isinstance(table, dict) else {}
     table = {k: v for k, v in table.items() if not OWNED_KEY.match(k)}
-    table.setdefault("switchr-remote-gemini", {"name": "Gemini · Switchr",
-                                               "run": ["herdr-switchr", "run-default", "gemini"]})
+    for kind in KINDS:
+        table.setdefault(f"switchr-remote-{kind}", {"name": f"{kind.capitalize()} · Switchr",
+                                                    "run": ["herdr-switchr", "run-default", kind]})
     script = str(Path(__file__).resolve())
     reg = load_registry()
     for kind in KINDS:
@@ -620,6 +621,8 @@ def login(kind, name):
     if entry is None:
         entry = add(kind, name)
     argv = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"], "gemini": ["gemini"]}[kind]
+    if kind == "codex" and os.environ.get("SWITCHR_REMOTE") == "1":
+        argv.append("--device-auth")
     env = account_environment(kind, entry)
     if kind == "gemini":
         print("Choose Sign in with Google in Gemini. After sign-in, enter /quit to finish adding the account.", flush=True)
@@ -844,7 +847,7 @@ def usage(kind, name, renew=True):
     entry = account(kind, name)
     if entry is None:
         raise SwitchrError(f"no {kind} account named {name!r}")
-    if kind == "gemini":
+    if kind == "gemini" or os.environ.get("SWITCHR_REMOTE") == "1":
         return _blank("signed-in" if identity(kind, entry.get("home")) else "logged-out")
     key = f"{kind}/{name}"
     cached = _cache_load().get(key)
@@ -961,6 +964,8 @@ def account_environment(kind, entry):
 
 
 def run(kind, name, args):
+    if kind == "codex" and os.environ.get("SWITCHR_REMOTE") == "1" and "--no-daemon" not in args:
+        args = ["--no-daemon", *args]
     _, argv = launch_argv(kind, name, args)
     entry = account(kind, name)
     if not entry.get("main"):  # Switchr never renews main, so only extras can race
@@ -1349,6 +1354,8 @@ def move(address, name):
         return _result(False, f"It is already on {name}.")
     # No conversation yet: it starts again, empty, on the other account.
     session = _gemini_session_id(pid) if kind == "gemini" else session_of(kind, pid)
+    if os.environ.get("SWITCHR_REMOTE") == "1" and kind in ("claude", "codex") and not session:
+        return _result(False, "No saved session could be verified. Use Start on the other account to open a new tab.")
     if kind == "gemini" and (not session or not _gemini_has_history(session)):
         return _result(False, "Gemini has no verified saved session to move. Open the target account from + and choose /resume.")
     argv = foreground.get("argv") or [AGENT[kind]]
