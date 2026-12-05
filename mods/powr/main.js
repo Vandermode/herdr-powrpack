@@ -70,8 +70,8 @@ const ALL = [
 		about: "Your projects in folders, each with its own colour and icon." },
 	{ id: "switchr", name: "Switchr", icon: "mods/powr/switchr.svg",
 		about: "Choose a Claude, Codex or Gemini account for each agent." },
-	{ id: "mobile", name: "手机中继", icon: "mods/powr/mobile.svg",
-		about: "Share an agent workspace with your paired phone." },
+	{ id: "mobile", name: "Remote Control", icon: "mods/powr/mobile.svg",
+		about: "Open a shared workspace or pair a device with one of your workspaces." },
 ];
 
 /** Run a `list --json`: { rows } on success, { error } with a sentence when it failed. */

@@ -31,13 +31,11 @@ switched on or off from one control panel.**
   tab, and every /rename, from the terminal or the phone, shows up there.
 - **Powr panel** — one place to switch modules on and off, see whether the
   browser is healthy, and change their settings.
-- **手机中继** — share a selected workspace with a paired Android phone. Pair and
-  revoke devices from the desktop. Shareable Codex, Claude and Antigravity sessions
-  accept messages. Codex, Claude and ACP-capable Antigravity can interrupt the
-  current turn. Codex and Claude support recognized one-time approvals on the
-  phone. Antigravity permission requests are handled on the desktop. Existing ordinary terminals
-  remain desktop-only. Install and provision the companion relay on the host
-  before starting a share. [Mobile relay setup](https://github.com/Vandermode/herdr-mobile-relay/blob/feature/powr-mobile/docs/powr-mobile.md).
+- **Remote Control** — share Codex, Claude and Antigravity sessions from a workspace.
+  Open them inside the native Herdr app on Windows or macOS through the encrypted relay,
+  or pair a browser by QR code. Devices can follow output, send messages, interrupt a
+  running turn and handle supported one-time approvals. Install the native controller on
+  each desktop that will connect. [Remote Control setup](https://github.com/Vandermode/herdr-mobile-relay/blob/feature/powr-mobile/docs/powr-mobile.md).
 
 <p align="center">
   <img src="preview.png" alt="The Powr panel: modules on the left, Browsr's page on the right with Show browser and Restart buttons, its status, and its settings." width="820" />

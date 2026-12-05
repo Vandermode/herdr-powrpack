@@ -1,0 +1,6 @@
+{
+  "id": "dev.herdr.powr",
+  "name": "Powr",
+  "entry": "main.js",
+  "capabilities": { "clipboard": { "write": true } }
+}

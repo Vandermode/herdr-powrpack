@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec, run, spaces, window } from "herdr";
+import { closeOverlay, exec, props, run, spaces, window } from "herdr";
 import { switchrArgv } from "./switchr-machine.js";
 
 // No machine is contacted before the person chooses it. The helper itself
@@ -80,13 +80,21 @@ export class MobileRelay {
   render(t, button, switchr) {
     const page = v_flex().id("powr-mobile-controls").flex_1().min_h(0).overflow_y_scroll().gap(8);
     const text = value => div().text_size(12).text_color(t.dim).child(value);
+    page.child(button(t, "remote-workspace-open", "Open Remote Workspace", () => {
+      const local = spaces().find(s => !s.machine);
+      if (local) {
+        const overlay = props()?.overlay;
+        if (overlay) closeOverlay(overlay);
+        run("tab.new", {space:local.id, name:"Remote Control", mod:"remote-control"});
+      } else run("mod.open", {name:"remote-control"});
+    }));
     const buttons = h_flex().gap(6);
     const machines = [...new Set(["", ...spaces().map(s => s.machine).filter(Boolean)])];
     for (const [i, m] of machines.entries()) {
       buttons.child(button(t, "mobile-host-" + i, (this.machine === m ? "✓ " : "") + (m || "This computer"),
         cx => this.choose(m, cx)));
     }
-    page.child(text("Machine")).child(buttons);
+    page.child(text("Share from a host")).child(buttons);
     if (this.machine === undefined) return page;
     if (this.status?.active) {
       const title = this.status.workspaceName ? this.status.workspaceName + " · " + this.status.workspace : this.status.workspace;
@@ -103,9 +111,18 @@ export class MobileRelay {
         page.child(launches);
       }
       const controls = h_flex().gap(6);
-      if (this.status.ready) controls.child(button(t, "mobile-pair", "Pair Android", cx => this.act(["pair"], cx)));
+      if (this.status.ready) controls.child(button(t, "mobile-pair", "Pair device", cx => this.act(["pair"], cx)));
       page.child(controls.child(button(t, "mobile-stop", "Stop sharing", cx => this.act(["stop"], cx))));
-      if (this.ticket && Date.parse(this.ticket.expires) > Date.now()) page.child(qr(this.ticket.qr));
+      const ticket = this.ticket;
+      if (ticket && Date.parse(ticket.expires) > Date.now()) {
+        page.child(button(t, "remote-copy-pairing", "Copy pairing link", cx => {
+          if (this.ticket !== ticket || !this.status?.ready || Date.parse(ticket.expires) <= Date.now()) return;
+          if (!/^https:\/\/vandermode\.github\.io\/herdr-mobile-relay\/#pair=[A-Za-z0-9_-]+$/.test(ticket.pairing)) return;
+          cx.write_to_clipboard(ticket.pairing);
+          this.message = "Pairing link copied. Use Pair from Clipboard in Herdr on the other device.";
+          cx.notify();
+        })).child(qr(ticket.qr));
+      }
       for (const d of this.status.devices ?? []) if (!d.revoked) {
         page.child(h_flex().gap(6).child(text(d.name + " · " + d.credential_id.slice(-6)))
           .child(button(t, "mobile-revoke-" + d.credential_id, "Revoke", cx => this.act(["revoke", d.credential_id], cx))));
@@ -113,9 +130,10 @@ export class MobileRelay {
     } else if (this.workspaces.length) {
       page.child(text("Choose a workspace to share"));
       for (const s of this.workspaces) {
-        const duplicate = this.workspaces.some(other => other.id !== s.id && other.name === s.name);
-        page.child(button(t, "mobile-workspace-" + s.id, (s.name || "Workspace") + " · " + (duplicate ? s.id : s.id.slice(-6)),
-          cx => this.act(["start", s.id], cx)));
+        const id = this.machine ? this.machine + "/" + s.id : s.id;
+        const name = s.name || spaces().find(row => row.id === id && (row.machine || "") === this.machine)?.name || "";
+        page.child(button(t, "mobile-workspace-" + s.id, (name || "Workspace") + " · " + s.id.slice(-6),
+          cx => this.act(name ? ["start", s.id, name] : ["start", s.id], cx)));
       }
     } else if (!this.message && !this.busy) page.child(text("No workspaces on the configured Core."));
     if (this.message) page.child(text(this.message));
