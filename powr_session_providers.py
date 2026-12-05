@@ -32,8 +32,10 @@ class Provider:
         self.status = "starting"
         self.pending = {}
         self.share_turn = True
+        self.has_turn = False
+        self.resume_id = None
 
-    def offer(self, native_id, details, respond):
+    def offer(self, native_id, details, respond, *, desktop_only=False):
         # No truncation or invisible controls in the action presented for consent.
         if any(entry[0] == native_id for entry in self.pending.values()):
             raise SessionError("Duplicate provider approval.")
@@ -41,8 +43,12 @@ class Provider:
         if len(summary) > 8192:
             return False
         token = secrets.token_hex(24)
-        self.pending[token] = native_id, summary, respond, self.share_turn
-        self.display("Approval requested: " + summary + "\nUse :allow " + token + " or :deny " + token + "\n")
+        self.pending[token] = native_id, summary, respond, self.share_turn and not desktop_only
+        notice = "Approval requested: " + summary + "\nUse :allow " + token + " or :deny " + token + "\n"
+        if desktop_only:
+            print(notice, end="", flush=True)
+        else:
+            self.display(notice)
         return True
 
     def approval(self):
@@ -74,6 +80,7 @@ class Provider:
         if self.status != "idle" or self.pending:
             raise SessionError("The agent is not ready for a new message.")
         self.submit(text)
+        self.has_turn = True
         self.share_turn = True
         self.status = "working"
         self.display("You: " + text + "\n")
@@ -111,7 +118,7 @@ class Codex(Provider):
             return
         if "error" in msg:
             self.display(method + " failed: " + printable(msg["error"].get("message", "")) + "\n")
-            if method in ("initialize", "thread/start"):
+            if method in ("initialize", "thread/start", "thread/resume"):
                 raise SessionError("Codex could not start a thread.")
             if method == "turn/start" and self.turn is None:
                 self.status = "idle"
@@ -121,11 +128,16 @@ class Codex(Provider):
         result = msg["result"]
         if method == "initialize":
             self.write({"method": "initialized"})
-            self.request("thread/start", {"cwd": os.getcwd()})
-        elif method == "thread/start":
+            if self.resume_id:
+                self.request("thread/resume", {"threadId": self.resume_id, "cwd": os.getcwd()})
+            else:
+                self.request("thread/start", {"cwd": os.getcwd()})
+        elif method in ("thread/start", "thread/resume"):
             self.thread = result["thread"]["id"]
             if not isinstance(self.thread, str) or not self.thread:
                 raise SessionError("Codex did not identify the new thread.")
+            if self.resume_id and self.thread != self.resume_id:
+                raise SessionError("Codex resumed a different thread.")
             self.status = "idle"
 
     def event(self, msg):
@@ -303,3 +315,106 @@ class Agy(Provider):
                 self.display("\n" + printable(payload.get("error") or payload.get("status")))
             self.display("\n")
             self.status = "idle" if payload.get("status") == "SUCCESS" else "ended"
+
+
+class AgyACP(Provider):
+    """ACP session transport. The client advertises no filesystem, terminal or authentication tools."""
+
+    supports_approval = False
+
+    def __init__(self, write, display):
+        super().__init__(write, display)
+        self.session_id = None
+        self.requests = {}
+        self.requested_model = None
+
+    def request(self, method, params):
+        req = uuid.uuid4().hex
+        self.requests[req] = method
+        self.write({"jsonrpc": "2.0", "id": req, "method": method, "params": params})
+
+    def start(self):
+        self.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+
+    def submit(self, text):
+        self.request("session/prompt", {"sessionId": self.session_id, "prompt": [{"type": "text", "text": text}]})
+
+    def cancel_permissions(self):
+        pending, self.pending = self.pending, {}
+        for native_id, _, _, _ in pending.values():
+            self.write({"jsonrpc": "2.0", "id": native_id, "result": {"outcome": {"outcome": "cancelled"}}})
+
+    def interrupt(self):
+        if self.status != "working":
+            raise SessionError("No interruptible turn.")
+        self.write({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session_id}})
+        self.cancel_permissions()
+        self.status = "interrupting"
+
+    def event(self, msg):
+        if msg.get("jsonrpc") != "2.0":
+            raise SessionError("Invalid Antigravity ACP envelope.")
+        method, params = msg.get("method"), msg.get("params") or {}
+        if method and "id" in msg:
+            if method == "session/request_permission" and self.session_id and params.get("sessionId") == self.session_id:
+                options = params.get("options") or []
+                allow = [o.get("optionId") for o in options if isinstance(o, dict) and o.get("kind") == "allow_once"]
+                deny = [o.get("optionId") for o in options if isinstance(o, dict) and o.get("kind") == "reject_once"]
+                tool = params.get("toolCall")
+                if (self.status == "working" and isinstance(tool, dict) and tool.get("toolCallId")
+                        and isinstance(tool.get("title"), str) and tool["title"] and len(allow) == len(deny) == 1
+                        and all(isinstance(k, str) and k for k in (allow[0], deny[0])) and allow != deny
+                        and all(sum(isinstance(o, dict) and o.get("optionId") == k for o in options) == 1
+                                for k in (allow[0], deny[0]))):
+                    def respond(accepted):
+                        self.write({"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": {
+                                   "outcome": "selected", "optionId": allow[0] if accepted else deny[0]}}})
+                    if self.offer(msg["id"], tool, respond, desktop_only=True):
+                        return
+                self.write({"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": {"outcome": "cancelled"}}})
+                self.display("Antigravity permission request declined. Use its native interactive terminal to review tools.\n")
+            else:
+                self.write({"jsonrpc": "2.0", "id": msg["id"],
+                            "error": {"code": -32601, "message": "Client operation unavailable"}})
+            return
+        if method:
+            if method == "session/update" and self.session_id and params.get("sessionId") == self.session_id:
+                update = params.get("update") or {}
+                content = update.get("content") or {}
+                if (self.status in ("working", "interrupting") and update.get("sessionUpdate") == "agent_message_chunk"
+                        and content.get("type") == "text" and isinstance(content.get("text"), str)):
+                    self.display(printable(content["text"]))
+            return
+        request = self.requests.pop(msg.get("id"), None)
+        if not request:
+            return
+        if "error" in msg:
+            if request != "session/prompt":
+                raise SessionError("Antigravity could not open a local ACP session. Sign in from its native terminal.")
+            self.cancel_permissions()
+            self.display(printable(msg["error"].get("message", "Antigravity turn failed.")) + "\n")
+            self.status = "idle"
+            return
+        result = msg["result"]
+        if request == "initialize":
+            if result.get("protocolVersion") != 1:
+                raise SessionError("Unsupported Antigravity ACP version.")
+            self.request("session/new", {"cwd": os.getcwd(), "mcpServers": []})
+        elif request == "session/new":
+            value = result.get("sessionId")
+            if not isinstance(value, str) or str(uuid.UUID(value)) != value:
+                raise SessionError("Invalid Antigravity ACP session identity.")
+            self.session_id = value
+            if self.requested_model and (result.get("models") or {}).get("currentModelId") != self.requested_model:
+                available = (result.get("models") or {}).get("availableModels", [])
+                if not any(m.get("modelId") == self.requested_model for m in available):
+                    raise SessionError("The configured Switchr model is unavailable in this Antigravity account.")
+                self.request("session/set_model", {"sessionId": value, "modelId": self.requested_model})
+            else:
+                self.status = "idle"
+        elif request == "session/set_model":
+            self.status = "idle"
+        elif request == "session/prompt":
+            self.cancel_permissions()
+            self.display("\n")
+            self.status = "idle"

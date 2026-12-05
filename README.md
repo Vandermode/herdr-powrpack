@@ -33,8 +33,9 @@ switched on or off from one control panel.**
   browser is healthy, and change their settings.
 - **手机中继** — share a selected workspace with a paired Android phone. Pair and
   revoke devices from the desktop. Shareable Codex, Claude and Antigravity sessions
-  accept messages. Codex and Claude also support current-turn interruption and
-  recognized one-time approvals. Existing ordinary terminals
+  accept messages. Codex, Claude and ACP-capable Antigravity can interrupt the
+  current turn. Codex and Claude support recognized one-time approvals on the
+  phone. Antigravity permission requests are handled on the desktop. Existing ordinary terminals
   remain desktop-only. Install and provision the companion relay on the host
   before starting a share. [Mobile relay setup](https://github.com/Vandermode/herdr-mobile-relay/blob/feature/powr-mobile/docs/powr-mobile.md).
 
@@ -307,6 +308,12 @@ browser profile, which holds your history and logins, and prints where it is.
 
 Runs the Python tests, the extension tests and the syntax checks.
 `herdr-app check mods/<name>` loads a mod once and reports what is wrong.
+
+For the mobile integration test, run `python3 tests/run_native_sessions.py
+--core /path/to/patched/herdr-core --agy /path/to/antigravity` inside an
+isolated Linux network namespace with only loopback enabled. Put the test
+Codex and Claude binaries on PATH. The harness starts a disposable Core,
+agent homes and a local model endpoint, then exercises the native protocols.
 
 This repository continues [Browsr](https://github.com/g00rek/browsr), with its
 history.

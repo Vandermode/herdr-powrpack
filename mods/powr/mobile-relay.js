@@ -89,7 +89,8 @@ export class MobileRelay {
     page.child(text("Machine")).child(buttons);
     if (this.machine === undefined) return page;
     if (this.status?.active) {
-      page.child(text((this.status.ready ? "Sharing " : "Connecting · ") + this.status.workspace));
+      const title = this.status.workspaceName ? this.status.workspaceName + " · " + this.status.workspace : this.status.workspace;
+      page.child(text((this.status.ready ? "Sharing " : "Connecting · ") + title));
       const id = this.machine ? this.machine + "/" + this.status.workspace : this.status.workspace;
       const space = spaces().find(s => s.id === id && (s.machine || "") === this.machine);
       if (space) {
@@ -112,7 +113,8 @@ export class MobileRelay {
     } else if (this.workspaces.length) {
       page.child(text("Choose a workspace to share"));
       for (const s of this.workspaces) {
-        page.child(button(t, "mobile-workspace-" + s.id, (s.name || "Workspace") + " · " + s.id.slice(-6),
+        const duplicate = this.workspaces.some(other => other.id !== s.id && other.name === s.name);
+        page.child(button(t, "mobile-workspace-" + s.id, (s.name || "Workspace") + " · " + (duplicate ? s.id : s.id.slice(-6)),
           cx => this.act(["start", s.id], cx)));
       }
     } else if (!this.message && !this.busy) page.child(text("No workspaces on the configured Core."));

@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -121,6 +122,47 @@ def integrate(core, agy, root, hold):
                                       app + " turn completion")
                     assert "Offline " in result["text"], result
                 print(f"{app}: 2 native turns; approve={info['capabilities']['approve']}", flush=True)
+                if app == "agy":
+                    assert call("send", generation=gen, grant=token, text="WAIT_OFFLINE_CANCEL")["ok"]
+                    wait_for(lambda: call("screen", generation=gen), lambda r: r["capabilities"]["interrupt"], "ACP running")
+                    assert call("interrupt", generation=gen, grant=token)["ok"]
+                    wait_for(lambda: call("info"), lambda r: r.get("status") == "idle", "ACP cancelled")
+                    assert call("send", generation=gen, grant=token, text="Next turn")["ok"]
+                    wait_for(lambda: call("info"), lambda r: r.get("status") == "idle", "ACP resumed")
+                    print("agy: typed single-turn cancellation and next turn verified.", flush=True)
+                    assert call("send", generation=gen, grant=token, text="REQUEST_DESKTOP_APPROVAL")["ok"]
+                    blocked = wait_for(lambda: call("screen", generation=gen), lambda r: r.get("desktopRequired"), "ACP permission")
+                    assert not blocked["approval"] and blocked["status"] == "blocked"
+                    # Read from the local test terminal only. The mobile
+                    # snapshot must contain neither the grant nor its token.
+                    def decision():
+                        screen = subprocess.check_output([core, "read", address], env=env, cwd=root, text=True)
+                        return re.findall(r":allow ([0-9a-f]{48})", screen)
+                    local_token = wait_for(decision, bool, "desktop-only offer")[-1]
+                    assert local_token not in blocked["text"]
+                    assert not call("approve", generation=gen, grant=token, approval_id=local_token, decision="allow")["ok"]
+                    subprocess.run([core, "send", address, ":allow " + local_token], env=env, cwd=root, check=True,
+                                   stdout=subprocess.DEVNULL)
+                    wait_for(lambda: call("info"), lambda r: r.get("status") == "idle", "desktop approval")
+                    assert (root / "agy-approved-write").read_text() == "desktop approved"
+                    print("agy: native desktop-only approval and phone refusal verified.", flush=True)
+                    continue
+                assert call("send", generation=gen, grant=token, text="REMEMBER_OFFLINE_MARKER")["ok"]
+                wait_for(lambda: call("info"), lambda r: r.get("status") == "idle", "source saved")
+                switchr = [sys.executable, str(FIXTURE.parents[1] / "switchr.py")]
+                rows = subprocess.check_output([*switchr, "which", "--json"], cwd=root, env=env, text=True)
+                instance = json.loads(rows)[address]["instance"]
+                moved = subprocess.run([*switchr, "move", address, "offline-b", "--instance", instance, "--json"],
+                                       cwd=root, env=env, text=True, capture_output=True)
+                assert moved.returncode == 0, (moved.stdout, moved.stderr)
+                assert not call("send", generation=gen, grant=token, text="old account")["ok"]
+                new = call("info")
+                assert new["account"] == "offline-b" and new["generation"] != gen
+                gen = bindings[app] = new["generation"]
+                assert call("send", generation=gen, grant=token, text="RECALL_OFFLINE_CONTEXT")["ok"]
+                result = wait_for(lambda: call("screen", generation=gen), lambda r: r.get("status") == "idle", "target resumed")
+                assert "Previous context present." in result["text"], result["text"]
+                print(f"{app}: desktop account switch, retained conversation and stale-phone rejection verified.", flush=True)
             assert (root / "approved-write").read_text() == "approved once"
             fcntl.flock(fd, fcntl.LOCK_EX)
             grant.unlink()

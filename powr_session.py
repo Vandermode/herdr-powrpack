@@ -20,7 +20,8 @@ import subprocess
 import sys
 import time
 
-from powr_session_providers import Agy, Claude, Codex, SessionError
+from powr_session_providers import Agy, AgyACP, Claude, Codex, SessionError
+from switchr_proxy import RelayProfile
 
 
 OPS = {"info": {"op"}, "screen": {"op", "generation"}, "send": {"op", "generation", "text"},
@@ -46,12 +47,16 @@ def core_identity(env):
 
 
 @contextlib.contextmanager
-def session_socket(env, terminal):
+def session_socket(env, terminal, *, desktop=False):
     runtime = Path(env.get("XDG_RUNTIME_DIR", ""))
     owned_directory(runtime)
     folder = runtime / "powr-sessions"
     folder.mkdir(mode=0o700, exist_ok=True)
     owned_directory(folder)
+    if desktop:
+        folder = folder / "desktop"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        owned_directory(folder)
     path = folder / (terminal + ".sock")
     # Serialize stale-endpoint recovery and binding. Never replace a live endpoint.
     lock = os.open(folder / (terminal + ".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -100,6 +105,8 @@ class Session:
         self.history = ""
         self.provider = None
         self.pidfd = None
+        self.instance = secrets.token_hex(32)
+        self.moving = False
         self.corefd = None
         self.core_peer = None
         self.core_peerfd = None
@@ -250,6 +257,8 @@ class Session:
             op = req["op"]
             if op not in OPS or req.keys() != OPS[op]:
                 raise SessionError("Invalid session operation.")
+            if self.moving and op not in ("info", "screen"):
+                raise SessionError("The desktop is changing this account.")
             if op != "info" and req.get("generation") != self.generation:
                 raise SessionError("The agent instance changed.")
             p = self.provider
@@ -262,11 +271,16 @@ class Session:
                     raise SessionError("This turn started before the current share.")
                 p.interrupt()
             elif op == "approve":
+                if not local and not p.supports_approval:
+                    raise SessionError("Handle this approval on the desktop.")
                 p.decide(req["approval_id"], req["decision"], local=local)
             approval = p.approval() if p else None
-            reply = {"ok": True, **self.identity(), "status": "approval" if approval else p.status if p else "running",
-                     "capabilities": {"screen": True, "send": bool(p and p.status not in ("starting", "ended")),
-                                      "interrupt": bool(p and p.supports_interrupt and p.share_turn),
+            desktop_required = bool(p and p.pending and not approval)
+            state = "approval" if approval else "blocked" if desktop_required else p.status if p else "running"
+            reply = {"ok": True, **self.identity(), "status": state, "desktopRequired": desktop_required,
+                     "capabilities": {"screen": True, "send": bool(p and p.status == "idle" and not p.pending and not self.moving),
+                                      "interrupt": bool(p and p.supports_interrupt and p.share_turn and p.status == "working"
+                                                        and not self.moving and (not isinstance(p, Codex) or p.turn)),
                                       "approve": bool(p and p.supports_approval)}, "approval": approval}
             if op == "screen":
                 reply["text"] = self.history
@@ -318,12 +332,13 @@ class Session:
             writer.close()
 
 
-async def desktop_input(session):
+async def desktop_input(host):
     reader = asyncio.StreamReader(limit=32768)
     transport, _ = await asyncio.get_running_loop().connect_read_pipe(
         lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(os.dup(0), "rb", buffering=0))
     try:
         while line := await reader.readline():
+            session = host.current
             text = line.decode("utf8").rstrip("\r\n")
             if text == ":quit":
                 return
@@ -352,7 +367,22 @@ async def race(*coroutines):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def protocol_session(session, argv, env, listener):
+@contextlib.asynccontextmanager
+async def native_agent(session, argv, env, resume, agy_mode=None):
+    try:
+        async with native_transport(session, argv, env, resume, agy_mode) as channel:
+            yield channel
+    finally:
+        await close_profile(env)
+
+
+async def close_profile(env):
+    if isinstance(env, RelayProfile):
+        await asyncio.to_thread(env.close)
+
+
+@contextlib.asynccontextmanager
+async def native_transport(session, argv, env, resume, agy_mode=None):
     proc = None
     def write(msg):
         if proc.stdin.is_closing() or proc.returncode is not None:
@@ -376,30 +406,47 @@ async def protocol_session(session, argv, env, listener):
             with contextlib.suppress(ProcessLookupError):
                 proc.terminate()
             raise SessionError("Agent transport closed before confirming dispatch.") from None
-    providers = {"agy": Agy, "codex": Codex, "claude": Claude}
+    providers = {"agy": AgyACP if agy_mode == "acp" else Agy, "codex": Codex, "claude": Claude}
     p = session.provider = providers[session.app](write, session.display)
+    p.resume_id = resume
+    p.has_turn = bool(resume)
     if session.app == "codex":
         argv = [*argv, "app-server", "--listen", "stdio://"]
     elif session.app == "claude":
+        if resume:
+            p.session_id = resume
         argv = [*argv, "-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
-                "--permission-prompt-tool", "stdio", "--disable-slash-commands", "--session-id", p.session_id]
+                "--permission-prompt-tool", "stdio", "--disable-slash-commands",
+                "--resume" if resume else "--session-id", p.session_id]
+    elif agy_mode == "acp":
+        # Switchr pins its consumer model. ACP selects it on the created
+        # session; the acp subcommand itself does not accept --model.
+        if len(argv) == 3 and argv[1] == "--model":
+            p.requested_model = argv[2]
+            argv = argv[:1]
+        argv = [argv[0], "acp", *argv[1:]]
     else:
         argv = [*argv, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands"]
-    proc = await asyncio.create_subprocess_exec(*argv, env=env, stdin=asyncio.subprocess.PIPE,
+    child_env = {**env, "POWR_SHAREABLE_CHILD": session.instance}
+    proc = await asyncio.create_subprocess_exec(*argv, env=child_env, stdin=asyncio.subprocess.PIPE,
                                                 stdout=asyncio.subprocess.PIPE, start_new_session=True, limit=2**22)
     async def read():
         while line := await proc.stdout.readline():
             p.event(json.loads(line))
+            if p.status == "idle":
+                ready.set()
+    ready = asyncio.Event()
+    reader = None
     try:
         session.pidfd = os.pidfd_open(proc.pid)
         p.start()
-        who = session.app + (f" · {session.account}" if session.account else "")
-        controls = ":interrupt or :quit" if p.supports_interrupt else ":quit"
-        print(f"{who}   Type a message or {controls}.", flush=True)
-        async with await asyncio.start_unix_server(session.client, sock=listener, limit=65536):
-            await race(read(), proc.wait(), desktop_input(session))
+        reader = asyncio.create_task(read())
+        yield reader, ready
     finally:
         session.open = False
+        if reader:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
         proc.stdin.close()
         if proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
@@ -412,24 +459,185 @@ async def protocol_session(session, argv, env, listener):
                 await proc.wait()
         if session.pidfd is not None:
             os.close(session.pidfd)
+        if session.core_peerfd is not None:
+            os.close(session.core_peerfd)
+            session.core_peerfd = None
 
 
-def agy_stream_supported(binary, env):
+def agy_transport(binary, env):
     try:
         help_text = subprocess.run([binary, "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, env=env, timeout=5, check=True).stdout
     except (subprocess.SubprocessError, OSError):
-        return False
-    return bool(re.search(rb"(?m)^\s*--input-format\b[^\n]*\bstream-json\b", help_text))
+        return None
+    if re.search(rb"(?im)^\s*acp\s+[^\n]*Agent Client Protocol", help_text):
+        return "acp"
+    if re.search(rb"(?m)^\s*--input-format\b[^\n]*\bstream-json\b", help_text):
+        return "stream"
+    return None
 
 
-async def run_session(runner, session, argv, env, listener):
+class NativeHost:
+    def __init__(self, session, owner_env, child_env, prepare_move, agy_mode):
+        self.current = session
+        self.owner_env = owner_env
+        self.child_env = child_env
+        self.prepare_move = prepare_move
+        self.agy_mode = agy_mode
+        self.stopped = asyncio.Event()
+        self.manager = None
+        self.moves = set()
+        self.retiring = set()
+
+    def retire(self, manager, startup=None):
+        async def close():
+            if startup is not None:
+                try:
+                    await startup
+                except (Exception, asyncio.CancelledError):
+                    return
+            await manager.__aexit__(None, None, None)
+        task = asyncio.create_task(close())
+        self.retiring.add(task)
+        task.add_done_callback(self.retiring.discard)
+        return task
+
+    def watch(self, session, reader):
+        def ended(task):
+            if self.current is session:
+                self.stopped.set()
+        reader.add_done_callback(ended)
+
+    def mobile(self, reader, writer):
+        # The connection captures the actual instance at accept time.
+        return self.current.client(reader, writer)
+
+    async def switch(self, source, name):
+        p = source.provider
+        if not self.prepare_move or source.app == "agy":
+            raise SessionError("Antigravity stores conversations per account. Open a new tab on the target account.")
+        if source.moving or p.status != "idle" or p.pending or not source.active():
+            raise SessionError("Finish the current turn and any pending approval before moving.")
+        if not isinstance(name, str) or not re.fullmatch("[a-z0-9][a-z0-9-]{0,23}", name) or name == source.account:
+            raise SessionError("Select a different Switchr account.")
+        source.moving = True
+        env = None
+        try:
+            saved = (p.thread if source.app == "codex" else p.session_id) if p.has_turn else None
+            preparation = asyncio.create_task(asyncio.to_thread(self.prepare_move, source.app, source.account, name,
+                                                                saved, self.child_env))
+            try:
+                argv, env = await asyncio.shield(preparation)
+            except asyncio.CancelledError:
+                # A relay may already have started in the worker thread.
+                _, env = await preparation
+                raise
+            target = Session(source.app, name, self.owner_env)
+            if target.core_id != source.core_id or target.core != source.core or not source.active():
+                raise SessionError("Core or terminal changed while validating the target account.")
+            target.corefd = source.corefd
+            manager = native_agent(target, argv, env, saved)
+            startup = asyncio.create_task(manager.__aenter__())
+            target_env, env = env, None  # The manager now owns the profile.
+            waiter = None
+            try:
+                reader, ready = await asyncio.shield(startup)
+                waiter = asyncio.create_task(ready.wait())
+                await asyncio.wait((waiter, reader), timeout=12, return_when=asyncio.FIRST_COMPLETED)
+                if (not ready.is_set() or reader.done() or not target.active() or self.current is not source
+                        or not source.active() or p.status != "idle" or p.pending):
+                    raise SessionError("Could not confirm the target session. The source account remains active.")
+                # This switch has no await. No old connection can dispatch to
+                # the new provider, including a send queued on a grant lock.
+                old_manager = self.manager
+                source.open = False
+                self.current, self.manager, self.child_env = target, manager, target_env
+                self.watch(target, reader)
+                retiring = self.retire(old_manager)
+                manager = None
+            finally:
+                if manager is not None:
+                    await asyncio.shield(self.retire(manager, startup))
+                if waiter:
+                    waiter.cancel()
+                    await asyncio.gather(waiter, return_exceptions=True)
+            await asyncio.shield(retiring)
+            print(f"Switched to {name}. Reopen this session on the phone.", flush=True)
+        finally:
+            await close_profile(env)
+            source.moving = False
+
+    async def desktop(self, reader, writer):
+        task = asyncio.current_task()
+        self.moves.add(task)
+        try:
+            creds = writer.get_extra_info("socket").getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+            if struct.unpack("3i", creds)[1] != os.getuid():
+                return
+            source = self.current
+            req = json.loads(await asyncio.wait_for(reader.readuntil(b"\n"), 2))
+            base = {"op", "core", "coreDev", "coreIno", "terminal", "pid"}
+            op = req.get("op")
+            if (op not in ("describe", "move") or req.keys() != (base if op == "describe" else base | {"instance", "target"})
+                    or req["core"] != str(source.core) or req["terminal"] != source.terminal
+                    or (req["coreDev"], req["coreIno"]) != source.core_id or req["pid"] != os.getpid()
+                    or not source.active()):
+                raise SessionError("The selected desktop session changed.")
+            if op == "move":
+                if req["instance"] != source.instance:
+                    raise SessionError("The selected agent was replaced.")
+                await self.switch(source, req["target"])
+            current = self.current
+            out = {"ok": True, "instance": current.instance, "app": current.app, "account": current.account,
+                   "status": "blocked" if current.provider.pending else current.provider.status}
+        except asyncio.CancelledError:
+            writer.close()
+            self.moves.discard(task)
+            raise
+        except (Exception, SystemExit) as exc:
+            out = {"ok": False, "error": str(exc)}
+        try:
+            writer.write((json.dumps(out) + "\n").encode())
+            await asyncio.wait_for(writer.drain(), 2)
+        finally:
+            writer.close()
+            self.moves.discard(task)
+
+    async def serve(self, argv, listener, admin):
+        self.manager = native_agent(self.current, argv, self.child_env, None, self.agy_mode)
+        startup = asyncio.create_task(self.manager.__aenter__())
+        try:
+            reader, _ = await asyncio.shield(startup)
+            startup = None
+            self.watch(self.current, reader)
+            p = self.current.provider
+            who = self.current.app + (f" · {self.current.account}" if self.current.account else "")
+            controls = ":interrupt or :quit" if p.supports_interrupt else ":quit"
+            print(f"{who}   Type a message or {controls}.", flush=True)
+            async with (await asyncio.start_unix_server(self.mobile, sock=listener, limit=65536),
+                        await asyncio.start_unix_server(self.desktop, sock=admin, limit=4096)):
+                await race(self.stopped.wait(), desktop_input(self))
+        finally:
+            await self.shutdown(startup)
+
+    async def shutdown(self, startup=None):
+        for task in list(self.moves):
+            task.cancel()
+        await asyncio.gather(*self.moves, return_exceptions=True)
+        self.retire(self.manager, startup)
+        await asyncio.gather(*self.retiring)
+
+
+async def run_session(host, argv, listener, admin):
     task = asyncio.current_task()
     loop = asyncio.get_running_loop()
+    def stop():
+        if not task.cancelling():
+            task.cancel()
     for sig in (signal.SIGTERM, signal.SIGHUP):
-        loop.add_signal_handler(sig, task.cancel)
+        loop.add_signal_handler(sig, stop)
     try:
-        await runner(session, argv, env, listener)
+        await host.serve(argv, listener, admin)
     except asyncio.CancelledError:
         pass
     finally:
@@ -437,15 +645,15 @@ async def run_session(runner, session, argv, env, listener):
             loop.remove_signal_handler(sig)
 
 
-def launch(app, account, argv, env, *, core_env=None):
+def launch(app, account, argv, env, *, core_env=None, prepare_move=None):
     if app not in ("codex", "claude", "agy") or not os.isatty(0) or not os.isatty(1):
         raise SessionError("A supported agent and an interactive Linux terminal are required.")
-    if app == "agy" and not agy_stream_supported(argv[0], env):
+    agy_mode = agy_transport(argv[0], env) if app == "agy" else None
+    if app == "agy" and not agy_mode:
         print("This Antigravity version supports desktop use only. Starting its native terminal.", flush=True)
         return os.execvpe(argv[0], argv, env)
     owner_env = env if core_env is None else core_env
     session = Session(app, account, owner_env)
-    env = {**env, "POWR_SHAREABLE_CHILD": session.generation}
     # Keep the filesystem inode allocated across Core restarts, including when
     # no socket client was connected when the old pathname was unlinked.
     corefd = os.open(session.core, os.O_PATH | os.O_NOFOLLOW)
@@ -454,8 +662,10 @@ def launch(app, account, argv, env, *, core_env=None):
         if (st.st_dev, st.st_ino) != session.core_id:
             raise SessionError("Core changed during startup.")
         session.corefd = corefd
-        with session_socket(owner_env, session.terminal) as listener:
-            asyncio.run(run_session(protocol_session, session, argv, env, listener))
+        with (session_socket(owner_env, session.terminal) as listener,
+              session_socket(owner_env, session.terminal, desktop=True) as admin):
+            host = NativeHost(session, owner_env, env, prepare_move, agy_mode)
+            asyncio.run(run_session(host, argv, listener, admin))
     finally:
         os.close(corefd)
         if session.core_peerfd is not None:

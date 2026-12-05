@@ -1041,7 +1041,7 @@ export default class Powr extends View {
         return;
       }
       run("tab.new", { space: source.space, folder: this.agent.folder, name: `Gemini · ${name}`,
-        argv: switchrArgv(SWITCHR, this.route.on, ["run", "gemini", name]) });
+        argv: switchrArgv(SWITCHR, this.route.on, this.agent.instance ? ["shareable", "agy", name] : ["run", "gemini", name]) });
       const overlay = props()?.overlay;
       if (overlay) closeOverlay(overlay);
       return;
@@ -1052,7 +1052,8 @@ export default class Powr extends View {
       let ok = false;
       let message = "";
       try {
-        const r = await callSwitchr(this.route.on, ["move", this.route.terminal, name, "--json"], 90000);
+        const expected = this.agent?.instance ? ["--instance", this.agent.instance] : [];
+        const r = await callSwitchr(this.route.on, ["move", this.route.terminal, name, "--json", ...expected], 90000);
         let out = null;
         try { out = JSON.parse(r.stdout); } catch {}
         ok = out?.ok === true;

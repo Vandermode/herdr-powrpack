@@ -4,6 +4,7 @@ import contextlib
 import os
 from pathlib import Path
 import select
+import signal
 import socket
 import ssl
 import subprocess
@@ -14,6 +15,30 @@ import tempfile
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from switchr_profile import SwitchrError, verify_proxy_socket
+
+
+class RelayProfile(dict):
+    """A shareable Codex profile owns its helper until its native CLI exits."""
+    relay = None
+
+    def close(self):
+        if self.relay is None:
+            return
+        child, folder = self.relay
+        self.relay = None
+        try:
+            child.terminate()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        finally:
+            # Also clean up if the helper was killed before its finally ran.
+            (folder / "cert.pem").unlink(missing_ok=True)
+            (folder / "roots.pem").unlink(missing_ok=True)
+            with contextlib.suppress(FileNotFoundError):
+                folder.rmdir()
 
 
 def start_relay(service, port, env, *, probe=False):
@@ -52,6 +77,8 @@ def start_relay(service, port, env, *, probe=False):
                 child.wait(timeout=5)
                 return
         env["CODEX_CA_CERTIFICATE"] = str(bundle)
+        if isinstance(env, RelayProfile):
+            env.relay = child, folder
         return f"https://127.0.0.1:{local_port}/v1"
     except (OSError, ValueError, subprocess.SubprocessError, SwitchrError) as error:
         cert.unlink(missing_ok=True)
@@ -91,6 +118,7 @@ async def serve(service, port, folder, probe, owner, listener_fd, key, ready):
         loop.remove_reader(pidfd)
         stopped.set()
     loop.add_reader(pidfd, stop)
+    loop.add_signal_handler(signal.SIGTERM, stopped.set)
     active = set()
     accepted = asyncio.Event()
 

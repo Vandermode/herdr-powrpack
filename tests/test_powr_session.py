@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import concurrent.futures
 import fcntl
@@ -12,9 +13,12 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from powr_session import launch
-from powr_session_providers import Agy, Claude, Codex, SessionError
+from powr_session import NativeHost, launch, native_agent
+from powr_session_providers import Agy, AgyACP, Claude, Codex, SessionError
+from switchr_proxy import RelayProfile, start_relay
 
 
 class ProviderTest(unittest.TestCase):
@@ -134,6 +138,47 @@ class ProviderTest(unittest.TestCase):
         self.assertFalse(p.supports_interrupt)
         self.assertFalse(p.supports_approval)
 
+    def test_acp_refuses_all_client_tools_and_permissions(self):
+        p = AgyACP(self.writes.append, self.display.append)
+        p.start()
+        self.assertEqual(self.writes[-1]["params"]["clientCapabilities"], {})
+        p.session_id = "fixture"
+        for method in ("fs/read_text_file", "fs/write_text_file", "terminal/create", "terminal/output",
+                       "terminal/kill", "authenticate", "new/extension"):
+            p.event({"jsonrpc": "2.0", "id": 8, "method": method, "params": {"sessionId": "fixture"}})
+            self.assertEqual(self.writes[-1]["error"]["code"], -32601)
+        p.event({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": {
+                "sessionId": "fixture", "options": [{"kind": "allow_once", "optionId": "yes"}]}})
+        self.assertEqual(self.writes[-1]["result"], {"outcome": {"outcome": "cancelled"}})
+        self.assertFalse(p.supports_approval)
+
+    def test_acp_pending_permissions_cancel_on_interrupt_or_turn_error(self):
+        from unittest.mock import patch
+        for by_interrupt in (True, False):
+            p = AgyACP(self.writes.append, self.display.append)
+            p.status, p.session_id = "idle", "only"
+            p.send("first turn")
+            req = self.writes[-1]["id"]
+            with patch("builtins.print"):
+                for native_id in (41, 42):
+                    p.event({"jsonrpc": "2.0", "id": native_id, "method": "session/request_permission",
+                             "params": {"sessionId": "only", "toolCall": {"toolCallId": "w", "title": "Write"},
+                                        "options": [{"kind": "allow_once", "optionId": "a"}, {"kind": "reject_once", "optionId": "r"}]}})
+            tokens = list(p.pending)
+            self.assertEqual(len(tokens), 2)
+            if by_interrupt:
+                p.interrupt()
+                p.event({"id": req, "jsonrpc": "2.0", "result": {"stopReason": "cancelled"}})
+            else:
+                p.event({"id": req, "jsonrpc": "2.0", "error": {"message": "cancelled by provider"}})
+            self.assertEqual([m["id"] for m in self.writes[-2:]], [41, 42])
+            self.assertEqual([m["result"]["outcome"]["outcome"] for m in self.writes[-2:]], ["cancelled", "cancelled"])
+            for token in tokens:
+                with self.assertRaises(SessionError):
+                    p.decide(token, "allow", local=True)
+            p.send("next turn")
+            self.assertEqual(self.writes[-1]["method"], "session/prompt")
+
 
 FAKE_CODEX = """
 import json, sys
@@ -150,6 +195,97 @@ for line in sys.stdin:
         post({"method":"item/agentMessage/delta","params":{"threadId":"primary","turnId":"turn","delta":body}})
         post({"method":"turn/completed","params":{"threadId":"primary","turn":{"id":"turn"}}})
 """
+
+
+class HostShutdownTest(unittest.IsolatedAsyncioTestCase):
+    async def test_managed_relays_retire_on_switch_rollback_and_shutdown(self):
+        # Real TLS relays, temporary trust bundles and child processes. Only
+        # native readiness and teardown are gated to exercise each race.
+        for phase in ("preparing", "staging", "committed", "rollback"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as scratch:
+                await self.check_shutdown(phase, scratch)
+
+    async def check_shutdown(self, phase, scratch):
+        def session(app, name, owner_env):
+            return SimpleNamespace(app=app, account=name, core_id=(1, 2), core="fixture", corefd=3,
+                                   active=lambda: True, moving=False, open=True, instance=name,
+                                   provider=SimpleNamespace(status="idle", pending={}, has_turn=False))
+        profiles = {}
+        started, stage_gate, retiring, close_gate = (asyncio.Event() for _ in range(4))
+        preparing, prep_gate = threading.Event(), threading.Event()
+
+        def prepare(app, source, name, saved, env):
+            profile = RelayProfile()
+            endpoint = start_relay("offline-test", 1, profile)
+            child, folder = profile.relay
+            profiles[name] = (child, folder, int(endpoint.split(":")[-1].split("/")[0]))
+            if name == "target":
+                preparing.set()
+                if phase == "preparing":
+                    assert prep_gate.wait(5)
+            return [], profile
+
+        @contextlib.asynccontextmanager
+        async def transport(selected, argv, env, resume, mode=None):
+            ready = asyncio.Event()
+            reader = asyncio.create_task(asyncio.Event().wait())
+            try:
+                if selected.account == "target":
+                    started.set()
+                    if phase == "staging":
+                        await stage_gate.wait()
+                    if phase == "rollback":
+                        reader.cancel()
+                        await asyncio.gather(reader, return_exceptions=True)
+                ready.set()
+                yield reader, ready
+            finally:
+                if selected.account == "source" and phase == "committed":
+                    retiring.set()
+                    await close_gate.wait()
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+
+        mkdtemp = tempfile.mkdtemp
+        def private_dir(*, prefix, dir):
+            return mkdtemp(prefix=prefix, dir=scratch)
+
+        with (patch("switchr_proxy.tempfile.mkdtemp", side_effect=private_dir),
+              patch("powr_session.Session", side_effect=session), patch("powr_session.native_transport", transport)):
+            _, env = await asyncio.to_thread(prepare, "codex", None, "source", None, {})
+            source = session("codex", "source", {})
+            host = NativeHost(source, {}, env, prepare, None)
+            host.manager = native_agent(source, [], env, None)
+            await host.manager.__aenter__()
+            move = asyncio.create_task(host.switch(source, "target"))
+            host.moves.add(move)
+            if phase == "preparing":
+                self.assertTrue(await asyncio.to_thread(preparing.wait, 3))
+            elif phase == "committed":
+                await asyncio.wait_for(retiring.wait(), 3)
+                self.assertEqual(host.current.account, "target")
+            else:
+                await asyncio.wait_for(started.wait(), 3)
+            if phase == "rollback":
+                with self.assertRaises(SessionError):
+                    await move
+                await asyncio.gather(*host.retiring)
+                self.assertIs(host.current, source)
+                self.assertIsNone(profiles["source"][0].poll())
+                self.assertIsNotNone(profiles["target"][0].poll())
+            shutdown = asyncio.create_task(host.shutdown())
+            await asyncio.sleep(0)
+            self.assertFalse(shutdown.done())
+            prep_gate.set()
+            stage_gate.set()
+            close_gate.set()
+            await asyncio.wait_for(shutdown, 5)
+            self.assertFalse(host.retiring)
+            for child, folder, port in profiles.values():
+                self.assertIsNotNone(child.returncode)
+                self.assertFalse(folder.exists())
+                with socket.socket() as check:
+                    self.assertNotEqual(check.connect_ex(("127.0.0.1", port)), 0)
 
 
 class EndpointTest(unittest.TestCase):
@@ -434,7 +570,7 @@ for line in sys.stdin:
     def test_old_agy_is_desktop_only_and_never_creates_an_endpoint(self):
         from unittest.mock import patch
         with (patch("powr_session.os.isatty", return_value=True),
-              patch("powr_session.agy_stream_supported", return_value=False), patch("builtins.print"),
+              patch("powr_session.agy_transport", return_value=None), patch("builtins.print"),
               patch("powr_session.os.execvpe") as native, patch("powr_session.Session") as session):
             launch("agy", None, ["agy"], self.env)
             native.assert_called_once_with("agy", ["agy"], self.env)
