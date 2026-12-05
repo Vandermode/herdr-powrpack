@@ -16,12 +16,18 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import switchr
 from powr_session import NativeHost, launch, native_agent
 from powr_session_providers import Agy, AgyACP, Claude, Codex, SessionError
 from switchr_proxy import RelayProfile, start_relay
 
 
 class ProviderTest(unittest.TestCase):
+    def test_shareable_requires_native_pidfd_before_account_setup(self):
+        with patch.object(os, "pidfd_open", None, create=True), patch.object(switchr, "default_name") as account:
+            self.assertIn("os.pidfd_open", switchr.main(["shareable", "codex"]))
+            account.assert_not_called()
+
     def setUp(self):
         self.writes = []
         self.display = []

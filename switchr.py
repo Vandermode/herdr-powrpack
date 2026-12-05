@@ -1667,6 +1667,8 @@ def build_parser():
 
 def main(argv=None):
     options = build_parser().parse_args(argv)
+    if options.command == "shareable" and not callable(getattr(os, "pidfd_open", None)):
+        return "switchr: Shareable sessions need a Linux Python build with os.pidfd_open."
     if options.command in ("run", "run-default", "shareable"):
         args = getattr(options, "args", [])
         if args and args[0] == "--":

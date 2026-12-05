@@ -127,13 +127,17 @@ class Session:
             if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1
                     or stat.S_IMODE(st.st_mode) != 0o600):
                 raise SessionError("Invalid session lock.")
-            async with asyncio.timeout(1.5):
-                while True:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        await asyncio.sleep(0.02)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 1.5
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    await asyncio.sleep(min(0.02, remaining))
             current = os.fstat(fd)
             if (not os.path.samestat(current, os.lstat(path)) or current.st_nlink != 1
                     or current.st_uid != os.getuid() or stat.S_IMODE(current.st_mode) != 0o600):
