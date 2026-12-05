@@ -31,6 +31,12 @@ switched on or off from one control panel.**
   tab, and every /rename, from the terminal or the phone, shows up there.
 - **Powr panel** — one place to switch modules on and off, see whether the
   browser is healthy, and change their settings.
+- **手机中继** — share a selected workspace with a paired Android phone. Pair and
+  revoke devices from the desktop. Shareable Codex, Claude and Antigravity sessions
+  accept messages. Codex and Claude also support current-turn interruption and
+  recognized one-time approvals. Existing ordinary terminals
+  remain desktop-only. Install and provision the companion relay on the host
+  before starting a share. [Mobile relay setup](https://github.com/Vandermode/herdr-mobile-relay/blob/feature/powr-mobile/docs/powr-mobile.md).
 
 <p align="center">
   <img src="preview.png" alt="The Powr panel: modules on the left, Browsr's page on the right with Show browser and Restart buttons, its status, and its settings." width="820" />

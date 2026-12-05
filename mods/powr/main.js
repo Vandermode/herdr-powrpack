@@ -5,6 +5,7 @@ import { exec, agents, focused, spaces, theme, home, appHome, notify, run, props
 import { swapMod, savedSizes } from "./layout-swap.js";
 import { usageLine, withUsage, UNKNOWN, COLORS, paint } from "./switchr-accounts.js";
 import { switchrArgv, terminalRoute } from "./switchr-machine.js";
+import { MobileRelay } from "./mobile-relay.js";
 
 // Powr: one button in the chrome and one panel. The panel switches the
 // modules of the pack on and off and shows a page for each.
@@ -69,6 +70,8 @@ const ALL = [
 		about: "Your projects in folders, each with its own colour and icon." },
 	{ id: "switchr", name: "Switchr", icon: "mods/powr/switchr.svg",
 		about: "Choose a Claude, Codex or Gemini account for each agent." },
+	{ id: "mobile", name: "手机中继", icon: "mods/powr/mobile.svg",
+		about: "Share an agent workspace with your paired phone." },
 ];
 
 /** Run a `list --json`: { rows } on success, { error } with a sentence when it failed. */
@@ -172,6 +175,7 @@ export default class Powr extends View {
     this.note = "";
     this.working = null;
     this.page = "browsr";
+    this.mobile = new MobileRelay();
     if (this.isButton()) {
       this.answered = null; // the id of the last question dealt with
       cx.timer.every(ASK_EVERY, (cx) => {
@@ -198,6 +202,7 @@ export default class Powr extends View {
       cx.timer.every(STATUS_EVERY, (cx) => {
         this.refresh(cx);
         this.loadAccounts(cx);
+        if (this.page === "mobile") this.mobile.act(["refresh"], cx);
       });
       this.refresh(cx);
     }
@@ -223,7 +228,8 @@ export default class Powr extends View {
     const stored = shared(MODULES);
     const set = stored && typeof stored === "object" ? stored : {};
     return Object.fromEntries(ALL.map((m) =>
-      [m.id, m.id === "switchr" ? set[m.id] === true : set[m.id] !== false]));
+      [m.id, m.id === "mobile" ? this.mobile?.status?.active === true
+        : m.id === "switchr" ? set[m.id] === true : set[m.id] !== false]));
   }
 
   /**
@@ -650,6 +656,7 @@ export default class Powr extends View {
         .opacity(on[m.id] ? 1 : 0.5)
         .hover((s) => s.bg(t.hover))
         .on_click((_event, cx) => {
+          if (this.page === "mobile" && m.id !== "mobile") this.mobile.leave();
           this.page = m.id;
           this.removing = null;
           this.loadAccounts(cx);
@@ -670,7 +677,7 @@ export default class Powr extends View {
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().text_size(15).text_color(t.foreground).child(m.name))
         .child(div().text_size(12).text_color(t.dim).child(m.about)))
-      .child(this.toggle(t, m.id, on, (_event, cx) => this.switchModule(m.id, !on, cx)));
+      .when(m.id !== "mobile", el => el.child(this.toggle(t, m.id, on, (_event, cx) => this.switchModule(m.id, !on, cx))));
   }
 
   renderBrowsrPage(t) {
@@ -1108,7 +1115,8 @@ export default class Powr extends View {
     const m = ALL.find((m) => m.id === this.page) ?? ALL[0];
     const body = v_flex().flex_1().min_w(0).h_full().p(16).gap(12)
       .child(this.renderHeader(t, m, on[m.id]))
-      .when(Boolean(on[m.id]), (el) => el.child(m.id === "browsr" ? this.renderBrowsrPage(t)
+      .when(m.id === "mobile", el => el.child(this.mobile.render(t, this.smallButton.bind(this), SWITCHR)))
+      .when(m.id !== "mobile" && Boolean(on[m.id]), (el) => el.child(m.id === "browsr" ? this.renderBrowsrPage(t)
         : m.id === "spacr" ? this.renderSpacrPage(t)
         : this.renderSwitchrPage(t)));
     return h_flex()

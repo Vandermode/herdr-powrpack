@@ -1046,8 +1046,8 @@ def codex_proxy_environment(env, endpoints):
         env["no_proxy"] = env["NO_PROXY"] = bypass
 
 
-def run(kind, name, args):
-    if kind == "codex" and os.environ.get("SWITCHR_REMOTE") == "1" and "--no-daemon" not in args:
+def run(kind, name, args, *, shareable=False):
+    if not shareable and kind == "codex" and os.environ.get("SWITCHR_REMOTE") == "1" and "--no-daemon" not in args:
         args = ["--no-daemon", *args]
     _, argv = launch_argv(kind, name, args)
     entry = account(kind, name)
@@ -1071,6 +1071,13 @@ def run(kind, name, args):
         argv[1:1] = codex_profile_flags(endpoints)
     if kind == "claude":
         claude_profile_status(_claude_auth_status(entry.get("home")))
+    if shareable:
+        from powr_session import SessionError, launch
+        try:
+            label = entry["name"] if kind != "gemini" or verified else None
+            return launch(AGENT[kind], label, argv, env, core_env=os.environ)
+        except SessionError as error:
+            raise SwitchrError(str(error)) from None
     try:
         os.execvpe(argv[0], argv, env)
     except OSError as error:
@@ -1420,6 +1427,12 @@ def move(address, name):
     except SwitchrError as error:
         return _result(False, f"Could not read that terminal: {error}")
     foreground = info.get("foreground") or {}
+    foreground_pid = foreground.get("pid")
+    if isinstance(foreground_pid, int):
+        with contextlib.suppress(OSError):
+            environ = _proc_path(foreground_pid, "environ").read_bytes().split(b"\0")
+            if any(item.startswith(b"POWR_SHAREABLE_CHILD=") for item in environ):
+                return _result(False, "Open a new shareable session to change its account.")
     kind = agent_kind(foreground)
     if kind is None:
         return _result(False, "No supported CLI is running in that terminal.")
@@ -1541,6 +1554,9 @@ def build_parser():
     run_cmd.add_argument("kind", choices=KINDS)
     run_cmd.add_argument("name")
     run_cmd.add_argument("args", nargs=argparse.REMAINDER)
+    shared = sub.add_parser("shareable", help="start an opt-in session for manual sharing from the desktop")
+    shared.add_argument("kind", choices=("codex", "claude", "agy"))
+    shared.add_argument("name", nargs="?", help="Switchr account (defaults to this machine's selected account)")
     run_default = sub.add_parser("run-default", help="start the default account on this machine")
     run_default.add_argument("kind", choices=KINDS)
     run_default.add_argument("args", nargs=argparse.REMAINDER)
@@ -1581,13 +1597,19 @@ def build_parser():
 
 def main(argv=None):
     options = build_parser().parse_args(argv)
-    if options.command in ("run", "run-default"):
-        args = options.args
+    if options.command in ("run", "run-default", "shareable"):
+        args = getattr(options, "args", [])
         if args and args[0] == "--":
             args = args[1:]
-        name = default_name(options.kind) if options.command == "run-default" else options.name
+        kind = "gemini" if options.command == "shareable" and options.kind == "agy" else options.kind
+        name = getattr(options, "name", None) or default_name(kind)
+        if options.command == "shareable" and options.kind == "agy" and name == "default" and not account(kind, name):
+            name = default_name(kind)
         try:
-            run(options.kind, name, args)
+            if options.command == "shareable":
+                run(kind, name, args, shareable=True)
+            else:
+                run(options.kind, name, args)
         except (SwitchrError, OSError) as error:
             return f"switchr: {error}"
         return
