@@ -10,6 +10,43 @@ from test_switchr_move import terminal
 
 
 class GeminiAccounts(unittest.TestCase):
+    def test_new_profile_persists_google_auth_and_only_inherits_ansi_palette(self):
+        with sandbox():
+            main = switchr.main_home("gemini")
+            main.mkdir()
+            (main / "settings.json").write_text('{"ui":{"theme":"ANSI Light"},"hooks":{"example":[]}}')
+            home = Path(switchr.add("gemini", "work")["home"])
+            settings = home / ".gemini/settings.json"
+            self.assertEqual(json.loads(settings.read_text()), {
+                "security": {"auth": {"selectedType": "oauth-personal"}}, "ui": {"theme": "ANSI Light"}})
+            settings.write_text('{"ui":{"theme":"Default Light"}}')
+            switchr.prepare_home("gemini", home)
+            self.assertEqual(settings.read_text(), '{"ui":{"theme":"Default Light"}}')
+            (main / "settings.json").write_text('{"ui":{"theme":"/tmp/custom-theme.json"}}')
+            fresh = Path(switchr.add("gemini", "other")["home"]) / ".gemini/settings.json"
+            self.assertNotIn("ui", json.loads(fresh.read_text()))
+
+    def test_incomplete_google_identity_keeps_pending_login_and_cached_credentials(self):
+        with sandbox():
+            home = Path(switchr.add("gemini", "work")["home"])
+            config = home / ".gemini"
+            creds = config / "oauth_creds.json"
+            creds.write_text('{"refresh_token":"test-only"}')
+            with self.assertRaisesRegex(switchr.SwitchrError, "Finish login"):
+                switchr.confirm("gemini", "work")
+            self.assertTrue(switchr.account("gemini", "work")["pending"])
+            self.assertTrue(creds.is_file())
+            (config / "google_accounts.json").write_text('{"active":"work@example.test"}')
+            with patch.object(switchr.subprocess, "run") as cli:
+                cli.return_value.returncode = 1
+                with self.assertRaisesRegex(switchr.SwitchrError, "exited with status 1"):
+                    switchr.login("gemini", "work")
+                self.assertTrue(switchr.account("gemini", "work")["pending"])
+                cli.return_value.returncode = 0
+                self.assertIn("work@example.test", switchr.login("gemini", "work"))
+                self.assertEqual(cli.call_args.args[0], ["gemini"])
+            self.assertFalse(switchr.account("gemini", "work").get("pending"))
+
     def test_remote_dashboard_lists_all_three_without_polling_providers(self):
         with sandbox(), patch.dict(os.environ, {"SWITCHR_REMOTE": "1"}), \
                 patch.object(switchr, "identity", return_value={"email": "test@example.test"}), \

@@ -171,7 +171,9 @@ in the workspace where you want the account. The page shows the machine name.
 Choose **Add Gemini account** and enter a short alias. On first launch, Gemini may
 ask whether to trust the new account folder. Then choose **Sign in with Google**.
 For a server login, open the displayed link in your own browser and enter the
-authorization code in that server's Gemini terminal. After signing in, type
+authorization code in that server's Gemini terminal. The restart message comes
+before Google authorization. If you exit partway through adding an account,
+choose **Finish login** on its row to continue. After signing in, type
 `/quit` to finish adding the account. Use **Start** on its row or, on a
 server, **+ → Gemini · Switchr** to launch that server's default account.
 Right-click a Switchr-launched Gemini agent in **Agents** to move its saved
@@ -181,6 +183,9 @@ subscription sign-in for Claude, ChatGPT sign-in for Codex and Google sign-in
 for Gemini. Check the named configuration file if a launch reports a
 conflicting provider. Gemini profiles share the current project's saved chats.
 Shell history, logs, memory, settings and credentials stay in each profile.
+New profiles save Google as their login method. If the main Gemini profile
+uses the built-in **ANSI Light** or **ANSI** terminal palette, new profiles
+start with that palette. Use Gemini's `/theme` to set it per account.
 Use `/stats` inside Gemini for usage.
 
 A remote Linux account can opt into one existing local Codex inference proxy.

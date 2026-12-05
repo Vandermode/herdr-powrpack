@@ -10,7 +10,7 @@ import shutil
 import stat
 import tempfile
 
-from switchr_profile import SwitchrError
+from switchr_profile import SwitchrError, _json_settings
 
 
 SOURCE = Path(__file__).resolve().parent / "gemini-extension"
@@ -46,6 +46,30 @@ def private_tmp(config, main):
             raise SwitchrError(f"Unknown Gemini runtime link at {path}")
         path.unlink()  # Legacy Switchr link only. Its target stays intact.
     return directory(path)
+
+
+def initialize_settings(config, main):
+    """Give a new extra profile a persistent Google login method across CLI restarts."""
+    target = config / "settings.json"
+    if os.path.lexists(target):
+        return
+    settings = {"security": {"auth": {"selectedType": "oauth-personal"}}}
+    # These built-in palettes use terminal colors without importing theme files or hooks.
+    source = main / "settings.json"
+    if not source.is_symlink() and source.is_file():
+        try:
+            ui = _json_settings(source).get("ui")
+            if isinstance(ui, dict) and ui.get("theme") in ("ANSI", "ANSI Light"):
+                settings["ui"] = {"theme": ui["theme"]}
+        except SwitchrError:
+            pass  # The main profile's optional palette need not exist for a fresh login.
+    with tempfile.NamedTemporaryFile(mode="w", dir=config) as f:
+        json.dump(settings, f, indent=2)
+        f.write("\n")
+        f.flush()
+        # Publish a complete file only if Gemini has not already created its own.
+        with contextlib.suppress(FileExistsError):
+            os.link(f.name, target)
 
 
 def project_dir(config, project):

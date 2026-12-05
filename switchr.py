@@ -287,6 +287,7 @@ def prepare_home(kind, home):
     if kind == "gemini":
         with gemini.storage_lock(data_dir()):
             gemini.private_tmp(home / ".gemini", main)
+            gemini.initialize_settings(home / ".gemini", main)
             gemini.retire_legacy_hook(home / ".gemini")
         return
     for link in home.iterdir():
@@ -459,6 +460,8 @@ def confirm(kind, name):
 
     found = identity(kind, entry["home"])
     if found is None:
+        if kind == "gemini" and pending:
+            raise SwitchrError(f"Google sign-in for {name!r} is incomplete. Choose Finish login to continue.")
         refuse(f"{kind} account {name!r} is not logged in")
     if found == identity(kind, None):
         refuse(f"{found['email']} is already the main {kind} account")
@@ -632,11 +635,13 @@ def login(kind, name):
     if kind == "codex":
         argv[1:1] = codex_profile_flags(CODEX_ENDPOINTS)
     if kind == "gemini":
-        print("Choose Sign in with Google in Gemini. After sign-in, enter /quit to finish adding the account.", flush=True)
+        print("Complete Google authorization in Gemini. Once the chat is ready, enter /quit to finish adding the account.", flush=True)
     try:
-        subprocess.run(argv, env=env, cwd=entry["home"])
+        result = subprocess.run(argv, env=env, cwd=entry["home"])
     except OSError as error:
         raise SwitchrError(f"cannot start {argv[0]}: {error}")
+    if kind == "gemini" and result.returncode != 0:
+        raise SwitchrError(f"Gemini exited with status {result.returncode}. Choose Finish login to retry.")
     done = confirm(kind, name)
     return f"{kind} account {name!r} is logged in as {done['email']}"
 
