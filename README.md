@@ -76,10 +76,12 @@ The installer is safe to run again, for example after `git pull`. It:
 ## Modules
 
 In a personal layout using Herdr's standard + menu, enabling Switchr lists the
-active machine's ready Codex accounts directly in the tab bar's **+** menu.
+active machine's Codex accounts directly in the tab bar's **+** menu.
 Press **Ctrl+Shift+A**, release it, then press the digit beside the account.
-With Claude Code installed and the two accounts `main` and `secondary`, **2**
-starts **Codex · main** and **3** starts **Codex · secondary**.
+With the two accounts `main` and `secondary`, **1** starts **Codex · main** and
+**2** starts **Codex · secondary**. Claude Code and Gemini (Antigravity) follow
+the machine's Codex accounts. A pending account keeps its digit and opens its
+sign-in tab. Other programs are hidden from this launcher.
 The installer preserves any different action you already assigned to the shortcut.
 
 Open the panel with the **Powr Pack** button at the bottom of the sidebar or

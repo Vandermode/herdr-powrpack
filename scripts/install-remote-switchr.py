@@ -37,13 +37,15 @@ def main():
         if directory not in bins:
             bins.append(directory)
     target.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run([sys.executable, str(repo / "switchr.py"), "hooks", "migrate"], check=True)
+    # Invoking Python explicitly also supports checkouts with CRLF shebangs.
+    interpreter = [sys.executable, "-E", "-s", str(repo / "switchr.py")]
+    subprocess.run([*interpreter, "hooks", "migrate"], check=True)
     script = "\n".join((
         "#!/bin/sh", marker,
         "export PATH=" + shlex.quote(":".join(bins)) + ':"$PATH"',
         "export SWITCHR_REMOTE=1 NO_BROWSER=true",
         "export SWITCHR_LAUNCHER=" + shlex.quote(str(target)),
-        "exec " + shlex.quote(str(repo / "switchr.py")) + ' "$@"', "",
+        "exec " + shlex.join(interpreter) + ' "$@"', "",
     ))
     with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as handle:
         handle.write(script)
