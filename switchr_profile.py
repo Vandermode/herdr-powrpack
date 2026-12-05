@@ -2,7 +2,10 @@
 import json
 import os
 from pathlib import Path
+import pwd
 import re
+import stat
+import subprocess
 
 
 class SwitchrError(Exception):
@@ -125,13 +128,80 @@ CODEX_ENDPOINTS = {"openai_base_url": "https://chatgpt.com/backend-api/codex",
                    "chatgpt_base_url": "https://chatgpt.com/backend-api"}
 
 
-def _codex_config(data):
+def _proxy_policy_path():
+    return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config/herdr-switchr/codex-proxy.json"
+
+
+def verify_proxy_socket(service, port, client_port=0):
+    """Verify the listener or the established peer before forwarding any bytes."""
+    uid = os.getuid()
+    runtime = f"/run/user/{uid}"
+    env = {"XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus"}
+    try:
+        pid = int(subprocess.check_output(
+            ["/usr/bin/systemctl", "--user", "show", "-p", "MainPID", "--value", service],
+            env=env, timeout=3, stderr=subprocess.DEVNULL))
+        proc = Path("/proc") / str(pid)
+        if pid <= 1 or proc.stat().st_uid != uid:
+            raise ValueError
+        address = f"0100007F:{port:04X}"
+        rows = [line.split() for line in Path("/proc/net/tcp").read_text().splitlines()[1:]]
+        peer = f"0100007F:{client_port:04X}" if client_port else "00000000:0000"
+        state = "01" if client_port else "0A"
+        sockets = [r for r in rows if r[1] == address and r[2] == peer and r[3] == state]
+        if len(sockets) == 1 and int(sockets[0][7]) == uid:
+            wanted = f"socket:[{sockets[0][9]}]"
+            for fd in (proc / "fd").iterdir():
+                try:
+                    if os.readlink(fd) == wanted:
+                        return
+                except FileNotFoundError:
+                    continue
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        pass
+    raise SwitchrError("Could not verify that the approved service owns the Codex proxy socket")
+
+
+def _codex_endpoints(profile, check_listener=False):
+    url = profile.get("openai_base_url", CODEX_ENDPOINTS["openai_base_url"])
+    if isinstance(url, str) and url.rstrip("/") == CODEX_ENDPOINTS["openai_base_url"]:
+        return dict(CODEX_ENDPOINTS), None
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/v1", url) if isinstance(url, str) else None
+    if os.environ.get("SWITCHR_REMOTE") != "1" or not match or int(match[1]) > 65535:
+        raise SwitchrError("Conflicting Codex provider settings in the account config.toml")
+    policy = _proxy_policy_path()
+    try:
+        for directory in (policy.parents[2], policy.parents[1], policy.parent):
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise ValueError
+        fd = os.open(policy, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd) as f:
+            info = os.fstat(f.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > 4096):
+                raise ValueError
+            rule = json.loads(f.read(4097))
+        machine = Path("/etc/machine-id").read_text().strip()
+        if (not re.fullmatch("[0-9a-f]{32}", machine) or not isinstance(rule, dict)
+                or set(rule) != {"url", "service", "machine_id"} or rule["url"] != url or rule["machine_id"] != machine or
+                not isinstance(rule["service"], str) or not re.fullmatch(r"[A-Za-z0-9][\w@.-]*\.service", rule["service"])):
+            raise ValueError
+    except (OSError, ValueError):
+        raise SwitchrError("No matching private Switchr trust rule for this Codex proxy") from None
+    port = int(match[1])
+    if check_listener:
+        verify_proxy_socket(rule["service"], port)
+    return {**CODEX_ENDPOINTS, "openai_base_url": url}, (rule["service"], port)
+
+
+def _codex_config(data, endpoints):
     if data.get("model_provider", "openai") != "openai" or data.get("forced_login_method", "chatgpt") != "chatgpt":
         return False
     if data.get("cli_auth_credentials_store", "file") != "file":
         return False
-    for key, url in CODEX_ENDPOINTS.items():
-        if key in data and str(data[key]).rstrip("/") != url:
+    for key, url in endpoints.items():
+        if key in data and data[key] != url and not (url.startswith("https://") and str(data[key]).rstrip("/") == url):
             return False
     providers = data.get("model_providers", {})
     return isinstance(providers, dict) and not providers.get("openai") and not data.get("profile")
@@ -150,7 +220,7 @@ def gemini_oauth(config):
     return any(isinstance(creds.get(k), str) and creds[k] for k in ("refresh_token", "access_token"))
 
 
-def validate_profile(kind, home, cwd, args=()):
+def validate_profile(kind, home, cwd, args=(), *, check_listener=False):
     """Fail before launching or quitting if a config can override the profile."""
     cwd = Path(cwd).resolve()
     config = Path(home) if home else Path.home() / ("." + kind)
@@ -193,10 +263,14 @@ def validate_profile(kind, home, cwd, args=()):
                     or not isinstance(env, dict) or any(provider_key(kind, k) for k in env)):
                 raise SwitchrError(f"Conflicting Claude authentication settings in {path}")
     else:
-        for path in [config / "config.toml", Path("/etc/codex/config.toml"), Path("/etc/codex/managed_config.toml"),
+        profile = _toml(config / "config.toml")
+        endpoints, proxy = _codex_endpoints(profile, check_listener)
+        if not _codex_config(profile, endpoints):
+            raise SwitchrError(f"Conflicting Codex provider settings in {config / 'config.toml'}")
+        for path in [Path("/etc/codex/config.toml"), Path("/etc/codex/managed_config.toml"),
                      Path("/etc/codex/requirements.toml"),
                      *(p / ".codex/config.toml" for p in (cwd, *cwd.parents))]:
-            if not _codex_config(_toml(path)):
+            if not _codex_config(_toml(path), endpoints):
                 raise SwitchrError(f"Conflicting Codex provider settings in {path}")
         dotenv = _read(config / ".env") or ""
         for line in dotenv.splitlines():
@@ -204,9 +278,15 @@ def validate_profile(kind, home, cwd, args=()):
             if not line or line.startswith("#"):
                 continue
             simple = re.fullmatch(r"(?:export\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*=\s*[-./\w:@,+ ]*", line)
-            if not simple or simple[1] == "HOME" or provider_key(kind, simple[1]):
+            if (not simple or simple[1] == "HOME" or provider_key(kind, simple[1])
+                    or simple[1].lower().endswith("_proxy")
+                    or simple[1] in {"SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"}):
                 raise SwitchrError("Cannot verify credentials and endpoints in the Codex profile .env")
+        for private in ("auth.json", "accounts", ".current-account"):
+            if (config / private).is_symlink():
+                raise SwitchrError("Codex credential storage must belong to the selected profile")
         auth = _json_settings(config / "auth.json")
         other_modes = ("OPENAI_API_KEY", "personal_access_token", "bedrock_api_key", "bedrock_access_keys", "agent_identity")
         if auth.get("auth_mode") not in (None, "chatgpt") or any(auth.get(key) is not None for key in other_modes):
             raise SwitchrError("Switchr requires a ChatGPT login in this Codex profile")
+        return endpoints, proxy

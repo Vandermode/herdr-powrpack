@@ -183,6 +183,19 @@ conflicting provider. Gemini profiles share the current project's saved chats.
 Shell history, logs, memory, settings and credentials stay in each profile.
 Use `/stats` inside Gemini for usage.
 
+A remote Linux account can opt into one existing local Codex inference proxy.
+Set its exact `http://127.0.0.1:PORT/v1` address as `openai_base_url` in the
+Codex account config. Put the same URL and the owning systemd user service in
+`~/.config/herdr-switchr/codex-proxy.json`, for example
+`{"url":"http://127.0.0.1:8123/v1","service":"my-codex-proxy.service","machine_id":"<contents of /etc/machine-id>"}`.
+Give the file mode 600 and keep its enclosing directories owner-controlled.
+Switchr checks the listener before launching or moving. For every new HTTP or
+WebSocket connection, a session-local relay verifies that the service's main
+process accepted that connection before forwarding the request path, headers or body. Login and account
+management use the official endpoints.
+The proxy receives the selected account's native inference requests. For web
+models served by a browser session, the proxy's browser login determines the account.
+
 To enable Gemini's right-click account switch, run
 `~/.local/share/herdr-powrpack/switchr.py hooks enable` on the machine that
 owns the terminal. On a remote installation use

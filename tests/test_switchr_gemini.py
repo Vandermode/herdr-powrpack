@@ -24,11 +24,12 @@ class GeminiAccounts(unittest.TestCase):
             with patch.object(switchr.subprocess, "run") as proc, \
                     patch.object(switchr, "confirm", return_value={"email": "test@example.test"}):
                 switchr.login("codex", "work")
-                self.assertEqual(proc.call_args.args[0], ["codex", *switchr.CODEX_PROFILE_FLAGS, "login", "--device-auth"])
+                flags = switchr.codex_profile_flags(switchr.CODEX_ENDPOINTS)
+                self.assertEqual(proc.call_args.args[0], ["codex", *flags, "login", "--device-auth"])
                 self.assertEqual(proc.call_args.kwargs["env"]["CODEX_HOME"], entry["home"])
             with patch.object(switchr.os, "execvpe") as launch:
                 switchr.run("codex", "work", [])
-                self.assertEqual(launch.call_args.args[1], ["codex", *switchr.CODEX_PROFILE_FLAGS, "--no-daemon"])
+                self.assertEqual(launch.call_args.args[1], ["codex", *flags, "--no-daemon"])
                 self.assertEqual(launch.call_args.args[2]["CODEX_HOME"], entry["home"])
 
     def test_server_lists_only_its_gemini_accounts_and_leaves_desktop_menu_alone(self):

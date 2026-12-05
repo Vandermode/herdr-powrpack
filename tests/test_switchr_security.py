@@ -3,7 +3,9 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import socket
 import unittest
+import switchr_profile
 from unittest.mock import patch
 
 from test_switchr_homes import sandbox, switchr
@@ -12,6 +14,67 @@ import switchr_gemini as gemini
 
 
 class SecureProfiles(unittest.TestCase):
+    def test_matches_the_accepted_linux_socket(self):
+        with socket.socket() as server, socket.socket() as client:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            port = server.getsockname()[1]
+            client.connect(server.getsockname())
+            with server.accept()[0], patch.object(switchr_profile.subprocess, "check_output", return_value=str(os.getpid()).encode()):
+                switchr_profile.verify_proxy_socket("fixture.service", port)
+                switchr_profile.verify_proxy_socket("fixture.service", port, client.getsockname()[1])
+                with self.assertRaises(SwitchrError):
+                    switchr_profile.verify_proxy_socket("fixture.service", port, port)
+
+    def test_proxy_rule_is_remote_private_and_exact(self):
+        with sandbox() as root:
+            home = root / "home"
+            policy = home / ".config/herdr-switchr/codex-proxy.json"
+            policy.parent.mkdir(mode=0o700, parents=True)
+            profile = home / ".codex"
+            profile.mkdir()
+            url = "http://127.0.0.1:43121/v1"
+            (profile / "config.toml").write_text(f'openai_base_url="{url}"')
+            rule = {"machine_id": Path("/etc/machine-id").read_text().strip(), "service": "fixture.service", "url": url}
+            policy.write_text(json.dumps(rule))
+            policy.chmod(0o600)
+            with patch.object(switchr_profile, "_proxy_policy_path", return_value=policy), \
+                    patch.object(switchr_profile, "verify_proxy_socket") as listener, \
+                    patch.dict(os.environ, {"SWITCHR_REMOTE": "1"}):
+                endpoints, proxy = validate_profile("codex", profile, root)
+                listener.assert_not_called()
+                self.assertEqual(proxy, ("fixture.service", 43121))
+                validate_profile("codex", profile, root, check_listener=True)
+                listener.assert_called_once_with("fixture.service", 43121)
+                self.assertEqual(endpoints["openai_base_url"], url)
+                flags = switchr.codex_profile_flags(endpoints)
+                self.assertIn('chatgpt_base_url="https://chatgpt.com/backend-api"', flags)
+                self.assertEqual(switchr.resume_argv("codex", ["codex", *flags, "old task"], "sid"), ["resume", "sid"])
+                env = {"no_proxy": "internal"}
+                switchr.codex_proxy_environment(env, endpoints)
+                self.assertEqual(env, {"no_proxy": "internal,127.0.0.1", "NO_PROXY": "internal,127.0.0.1"})
+                for other in (url.replace("43121", "43122"), url + "/extra", url + "?q=1",
+                              url.replace("127.0.0.1", "localhost"), url.replace("127.0.0.1", "external.invalid")):
+                    with self.assertRaises(SwitchrError):
+                        switchr_profile._codex_endpoints({"openai_base_url": other})
+                with patch.dict(os.environ, {"SWITCHR_REMOTE": "0"}), self.assertRaises(SwitchrError):
+                    validate_profile("codex", profile, root)
+                (profile / ".env").write_text("NO_PROXY=other")
+                with self.assertRaises(SwitchrError):
+                    validate_profile("codex", profile, root)
+                (profile / ".env").unlink()
+                policy.write_text(json.dumps({**rule, "machine_id": "0123456789abcdef" * 2}))
+                with self.assertRaises(SwitchrError):
+                    validate_profile("codex", profile, root)
+                policy.write_text(json.dumps(rule))
+                policy.chmod(0o644)
+                with self.assertRaises(SwitchrError):
+                    validate_profile("codex", profile, root)
+                policy.rename(policy.with_suffix(".saved"))
+                policy.symlink_to(policy.with_suffix(".saved"))
+                with self.assertRaises(SwitchrError):
+                    validate_profile("codex", profile, root)
+
     def test_gemini_saved_content_before_quit(self):
         meta = {"sessionId": "s", "projectHash": "project"}
         def saved(*records):
@@ -104,6 +167,14 @@ class SecureProfiles(unittest.TestCase):
             validate_profile("codex", profile, root)
             self.assertEqual(profile_env("codex", None)["CODEX_HOME"], str(root / "home/.codex"))
             (profile / ".env").write_text("HOME=/tmp/fixture")
+            with self.assertRaises(SwitchrError):
+                validate_profile("codex", profile, root)
+            (profile / ".env").write_text("SSL_CERT_FILE=example")
+            with self.assertRaises(SwitchrError):
+                validate_profile("codex", profile, root)
+            (profile / ".env").unlink()
+            auth.rename(profile / "other.json")
+            auth.symlink_to(profile / "other.json")
             with self.assertRaises(SwitchrError):
                 validate_profile("codex", profile, root)
             config = profile / ".gemini"

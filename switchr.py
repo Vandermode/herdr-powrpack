@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import switchr_gemini as gemini
+from switchr_proxy import start_relay
 from switchr_profile import CODEX_ENDPOINTS, SwitchrError, profile_env, validate_profile
 
 # ---------------------------------------------------------------- constants
@@ -627,9 +628,9 @@ def login(kind, name):
     argv = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"], "gemini": ["gemini"]}[kind]
     if kind == "codex" and os.environ.get("SWITCHR_REMOTE") == "1":
         argv.append("--device-auth")
-    if kind == "codex":
-        argv[1:1] = CODEX_PROFILE_FLAGS
     env = account_environment(kind, entry)
+    if kind == "codex":
+        argv[1:1] = codex_profile_flags(CODEX_ENDPOINTS)
     if kind == "gemini":
         print("Choose Sign in with Google in Gemini. After sign-in, enter /quit to finish adding the account.", flush=True)
     try:
@@ -1018,10 +1019,20 @@ def start_gemini(env, entry):
                SWITCHR_GEMINI_RUNTIME=str(runtime), SWITCHR_GEMINI_TTY=os.ttyname(1), SWITCHR_GEMINI_RUN=uuid.uuid4().hex)
 
 
-CODEX_PROFILE_FLAGS = ["-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
-                       "-c", 'cli_auth_credentials_store="file"']
-for _key, _url in CODEX_ENDPOINTS.items():
-    CODEX_PROFILE_FLAGS.extend(["-c", f'{_key}="{_url}"'])
+def codex_profile_flags(endpoints):
+    flags = ["-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
+             "-c", 'cli_auth_credentials_store="file"']
+    for key, url in endpoints.items():
+        flags.extend(["-c", f'{key}="{url}"'])
+    return flags
+
+
+def codex_proxy_environment(env, endpoints):
+    if endpoints != CODEX_ENDPOINTS:
+        # Both common spellings must bypass forward proxies for the approved listener.
+        bypass = ",".join(dict.fromkeys(item.strip() for item in
+                          (env.get("no_proxy", "") + "," + env.get("NO_PROXY", "") + ",127.0.0.1").split(",") if item.strip()))
+        env["no_proxy"] = env["NO_PROXY"] = bypass
 
 
 def run(kind, name, args):
@@ -1037,9 +1048,13 @@ def run(kind, name, args):
         except (SwitchrError, OSError) as error:
             raise SystemExit(f"switchr: {error}")
     env = account_environment(kind, entry)
-    validate_profile(kind, entry.get("home"), Path.cwd(), args)
+    verified = validate_profile(kind, entry.get("home"), Path.cwd(), args, check_listener=True)
     if kind == "codex":
-        argv[1:1] = CODEX_PROFILE_FLAGS
+        endpoints, proxy = verified
+        codex_proxy_environment(env, endpoints)
+        if proxy:
+            endpoints["openai_base_url"] = start_relay(*proxy, env)
+        argv[1:1] = codex_profile_flags(endpoints)
     if kind == "claude":
         claude_profile_status(_claude_auth_status(entry.get("home")))
     if kind == "gemini":
@@ -1252,8 +1267,15 @@ def resume_argv(kind, argv, session):
     word may be its value or a prompt."""
     table = CLI_OPTIONS[kind]
     args = list(argv[1:])
-    if kind == "codex" and args[:len(CODEX_PROFILE_FLAGS)] == CODEX_PROFILE_FLAGS:
-        del args[:len(CODEX_PROFILE_FLAGS)]
+    if kind == "codex":
+        managed = codex_profile_flags(CODEX_ENDPOINTS)
+        # Discard only the complete Switchr prefix. A previous relay port is
+        # never forwarded to the new account or used as evidence of trust.
+        prefix = args[:len(managed)]
+        if len(prefix) == len(managed) and re.fullmatch(r'openai_base_url="https?://127\.0\.0\.1:[1-9][0-9]{0,4}/v1"', prefix[7]):
+            prefix[7] = managed[7]
+        if prefix == managed:
+            del args[:len(managed)]
     kept = []
     i = 0
     while i < len(args):
@@ -1467,10 +1489,12 @@ def move(address, name):
         return _result(False, "Resume this Gemini conversation from its worktree. The agent is still running.")
     try:
         args = resume_argv(kind, argv, session)
-        account_environment(kind, target)
+        target_env = account_environment(kind, target)
         if target.get("home"):
             prepare_home(kind, target["home"])
-        validate_profile(kind, target.get("home"), project, args)
+        verified = validate_profile(kind, target.get("home"), project, args, check_listener=True)
+        if kind == "codex" and verified[1]:
+            start_relay(*verified[1], target_env, probe=True)
         if kind == "claude" and not claude_profile_status(_claude_auth_status(target.get("home"), project))["loggedIn"]:
             raise SwitchrError("Sign in on the destination Claude account before moving")
         if kind == "gemini" and identity(kind, target.get("home")) is None:
