@@ -1,4 +1,5 @@
 """Provider selection for Switchr-managed subscription profiles."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -30,45 +31,69 @@ def provider_key(kind, key):
                        "CODEX_REVOKE_TOKEN_URL_OVERRIDE", "CODEX_HOME", "SPIFFE_ENDPOINT_SOCKET"})
 
 
-# Gemini's dotenv loader tests key presence, not truthiness. Keeping an empty
-# key here prevents a trusted repository (or a home .env) from supplying it.
-GEMINI_ENV = dict.fromkeys((
-    "GOOGLE_CLOUD_ACCESS_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-    "GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL", "GOOGLE_GENAI_USE_VERTEXAI", "CLOUD_SHELL",
-    "GEMINI_CLI_USE_COMPUTE_ADC", "GEMINI_API_KEY_AUTH_MECHANISM", "GOOGLE_GENAI_API_VERSION",
-    "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID", "GOOGLE_CLOUD_QUOTA_PROJECT",
-    "GEMINI_CLI_CUSTOM_HEADERS", "GOOGLE_API_USE_MTLS_ENDPOINT", "OAUTH_CALLBACK_PORT",
-), "")
-GEMINI_ENV.update(CODE_ASSIST_ENDPOINT="https://cloudcode-pa.googleapis.com", CODE_ASSIST_API_VERSION="v1internal",
-                 GOOGLE_GENAI_USE_GCA="true", GEMINI_DEFAULT_AUTH_TYPE="oauth-personal",
-                 GEMINI_CLI_AUTH_OVERRIDE="oauth-personal", OAUTH_CALLBACK_HOST="127.0.0.1")
+AGY_MODEL = "gemini-4-neon-low"
 
-# Preserve the operator's network configuration and prevent dotenv from setting
-# it for the Gemini supervisor's child, OAuth requests, or subsequent tools.
-TRANSPORT_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy",
-                 "all_proxy", "no_proxy", "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS",
-                 "SSL_CERT_FILE", "SSL_CERT_DIR", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
-                 "NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "OPENSSL_CONF")
+
+def agy_home(home):
+    # Existing Gemini aliases can contain old CLI settings, extensions and chats.
+    return Path(home) / "antigravity-home" if home else Path.home()
+
+
+def agy_token_path(home):
+    return agy_home(home) / ".gemini/antigravity-cli/antigravity-oauth-token"
+
+
+def agy_identity(home):
+    path = agy_token_path(home)
+    # Refuse links and insecure token files, including on headless hosts.
+    if any(part.is_symlink() for part in (path.parent, path.parent.parent, agy_home(home))):
+        raise SwitchrError("Unsafe Antigravity profile directory")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise SwitchrError("Cannot verify the Antigravity credential file") from None
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077
+                or st.st_size > 128 * 1024):
+            raise SwitchrError("Unsafe Antigravity credential file")
+        try:
+            data = json.load(f)
+            token = data["token"]
+            email = data["id_token_email"]
+            refresh = token.get("refresh_token")
+            usable = isinstance(refresh, str) and bool(refresh)
+            if not usable and isinstance(token.get("access_token"), str) and token["access_token"]:
+                expiry = datetime.fromisoformat(token["expiry"].replace("Z", "+00:00"))
+                usable = expiry > datetime.now(timezone.utc)
+            if data.get("auth_method") == "consumer" and isinstance(email, str) and "@" in email:
+                return {"email": email.strip().casefold(), "org": None} if usable else None
+        except (ValueError, KeyError, TypeError, AttributeError, UnicodeError):
+            pass
+        raise SwitchrError("Cannot verify the Antigravity Google login")
 
 
 def profile_env(kind, home):
     env = dict(os.environ)
     if kind == "gemini":
-        env = {k: v for k, v in env.items() if not k.startswith("SWITCHR_GEMINI_")}
-        env.update(GEMINI_ENV)
-        if env.get("NODE_TLS_REJECT_UNAUTHORIZED") == "0":
-            raise SwitchrError("Gemini sign-in requires TLS certificate verification")
-        env["NODE_TLS_REJECT_UNAUTHORIZED"] = "1"
-        for key in TRANSPORT_ENV:
-            env.setdefault(key, "")
-        env["GEMINI_CLI_HOME"] = str(home or Path.home())
-        for key in ("GEMINI_CLI_SYSTEM_SETTINGS_PATH", "GEMINI_CLI_SYSTEM_DEFAULTS_PATH",
-                    "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE"):
-            env.setdefault(key, "")
+        # agy can silently select ADC, an API key, a gateway, or a shared OS keyring.
+        env = {k: v for k, v in env.items() if not k.startswith((
+            "AGY_", "ANTIGRAVITY_", "JETSKI_", "GEMINI_", "GOOGLE_", "CLOUD_CODE_", "CLOUDSDK_", "CODE_ASSIST_",
+            "SWITCHR_AGY_", "SWITCHR_GEMINI_"))}
+        root = agy_home(home)
+        env["SWITCHR_AGY_PROFILE"] = str(home or root)
         if home:
-            env["GEMINI_FORCE_FILE_STORAGE"] = "true"
-        else:
-            env["GEMINI_FORCE_FILE_STORAGE"] = env.get("GEMINI_FORCE_FILE_STORAGE", "")
+            env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / ".config"),
+                       XDG_DATA_HOME=str(root / ".local/share"), XDG_CACHE_HOME=str(root / ".cache"),
+                       XDG_STATE_HOME=str(root / ".local/state"), XDG_RUNTIME_DIR=str(root / ".runtime"),
+                       DBUS_SESSION_BUS_ADDRESS="unix:path=" + str(root / ".runtime/no-keyring"),
+                       AGY_CLI_FORCE_FILE_TOKEN_STORAGE="1")
+        elif agy_token_path(None).is_file():
+            env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+        if os.environ.get("SWITCHR_REMOTE") == "1":
+            env["ANTIGRAVITY_REMOTE_OOB_AUTH"] = "1"
     else:
         env = {k: v for k, v in env.items() if not provider_key(kind, k)}
         key = "CLAUDE_CONFIG_DIR" if kind == "claude" else "CODEX_HOME"
@@ -207,41 +232,27 @@ def _codex_config(data, endpoints):
     return isinstance(providers, dict) and not providers.get("openai") and not data.get("profile")
 
 
-def gemini_oauth(config):
-    path = config / "oauth_creds.json"
-    encrypted = config / "gemini-credentials.json"
-    if path.is_symlink() or encrypted.is_symlink() or (config / "google_accounts.json").is_symlink():
-        raise SwitchrError("Gemini sign-in data must belong to this profile")
-    creds = _json_settings(path)
-    if creds.get("type") not in (None, "authorized_user"):
-        raise SwitchrError("Switchr requires personal Google OAuth credentials in this profile")
-    if os.environ.get("GEMINI_FORCE_ENCRYPTED_FILE_STORAGE") == "true" and encrypted.is_file():
-        return True
-    return any(isinstance(creds.get(k), str) and creds[k] for k in ("refresh_token", "access_token"))
-
-
 def validate_profile(kind, home, cwd, args=(), *, check_listener=False):
     """Fail before launching or quitting if a config can override the profile."""
     cwd = Path(cwd).resolve()
     config = Path(home) if home else Path.home() / ("." + kind)
     if kind == "gemini":
-        config = Path(home) / ".gemini" if home else config
-        system = Path(os.environ.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH") or "/etc/gemini-cli/settings.json")
-        defaults = Path(os.environ.get("GEMINI_CLI_SYSTEM_DEFAULTS_PATH") or system.with_name("system-defaults.json"))
-        paths = [config / "settings.json", cwd / ".gemini/settings.json", system, defaults]
-        for path in paths:
-            data = _json_settings(path)
-            try:
-                auth = data.get("security", {}).get("auth", {})
-                base = data.get("model", {}).get("baseUrl")
-                if not isinstance(auth, dict):
-                    raise ValueError
-            except (AttributeError, ValueError):
-                raise SwitchrError(f"Cannot verify provider settings in {path}") from None
-            if (any(auth.get(k) not in (None, "oauth-personal") for k in ("selectedType", "enforcedType"))
-                    or auth.get("useExternal") or base):
-                raise SwitchrError(f"Switchr requires Google sign-in with the official endpoint; check {path}")
-        return gemini_oauth(config)
+        # Switchr launches the consumer TUI. Subcommands or settings overrides
+        # can replace its token directory, endpoint, or application mode.
+        for arg in args:
+            if arg.startswith("-") and arg.split("=", 1)[0].lstrip("-") in ("settings", "remote-agent", "remote-control"):
+                raise SwitchrError("Antigravity account launches use the local Google profile")
+        if args and not args[0].startswith("-"):
+            raise SwitchrError("Use Antigravity session flags when launching a Switchr account")
+        root = agy_home(home) / ".gemini"
+        settings = root / "antigravity-cli/settings.json"
+        if _json_settings(settings).get("modelProvider") == "gemini":
+            raise SwitchrError(f"Remove modelProvider from {settings} to use your Google account")
+        config = root / "config/config.json"
+        shared = _json_settings(config).get("userSettings", {})
+        if not isinstance(shared, dict) or shared.get("enableAdc"):
+            raise SwitchrError(f"Disable enableAdc in {config} to use your Google account")
+        return agy_identity(home)
     flags = ("--settings", "--setting-sources", "--bare", "--sdk-url", "--environment") if kind == "claude" else (
         "-c", "--config", "-p", "--profile", "--remote", "--remote-auth-token-env", "--oss", "--local-provider",
         "--cd", "-C", "--with-api-key", "--with-access-token")

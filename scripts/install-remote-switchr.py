@@ -27,10 +27,10 @@ def main():
         native = package / f"node_modules/@openai/codex-linux-{suffix}/vendor/{arch}-unknown-linux-musl/bin/codex"
         if suffix and native.is_file() and os.access(native, os.X_OK):
             bins.append(str(native.parent))
-    for program in ("hc", "claude", "codex", "node", "gemini"):
+    for program in ("hc", "claude", "codex", "agy"):
         executable = shutil.which(program)
         if not executable:
-            if program in ("claude", "codex"):
+            if program != "hc":
                 continue
             sys.exit(f"Put {program} on PATH and run the installer again.")
         directory = str(Path(executable).absolute().parent)

@@ -5,7 +5,7 @@
 export function usageLine(account) {
   const u = account?.usage;
   if (account?.pending || u?.state === "logged-out") return "Not logged in";
-  if (account?.kind === "gemini" && u?.state === "signed-in") return "Signed in · usage: /stats in Gemini";
+  if (account?.kind === "gemini" && u?.state === "unknown") return "Sign-in status unavailable";
   if (u?.state === "signed-in") return "Signed in";
   if (u == null) return "Checking limits…";
   if (u.state !== "ok" || u.session == null || u.week == null) return "limit unknown";

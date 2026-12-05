@@ -141,7 +141,7 @@ right-press menu; switching it off puts Herdr's own list back.
   `Claude · <name>` or `Codex · <name>`.
 - **Limits.** The page shows how much of each account's five-hour and weekly
   limit is used.
-- **Moving a running agent.** Right-press it in the Agents list and pick another
+- **Moving Claude or Codex.** Right-press it in the Agents list and pick another
   account. The agent is closed and its conversation is resumed on the new
   account in the same terminal. An agent that has said nothing yet starts
   again, empty, on the new account. This works once the agent has finished
@@ -161,41 +161,22 @@ a main-account session.
 **Accounts on remote Linux servers.** The remote Switchr page lists Claude,
 Codex and Gemini accounts on the selected server. Each account has a **Start**
 button. The **+** menu also has **Claude · Switchr**, **Codex · Switchr** and
-**Gemini · Switchr** to start each CLI on its server-side default account.
+**Gemini · Switchr (Antigravity)** to start each CLI on its server-side default account.
 Remote Codex uses device login and a dedicated CLI process. The remote panel
 shows login status without polling quota APIs. To move a conversation, use
 the Agents list after the CLI reports a status and saves the conversation.
 
-**Personal Google accounts.** Choose **+ → Antigravity CLI** on a machine with `agy`
-installed. This entry uses Antigravity's own account and settings. Google retired
-individual, Google AI Pro and Google AI Ultra access through the Gemini CLI
-Google login on June 18, 2026. An accepted OAuth code or a cached account can
-still be followed by `UNSUPPORTED_CLIENT`. [Google's migration notice](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals).
+**Gemini accounts in Antigravity.** Under **Powr Pack → Switchr → Gemini accounts**,
+**Start** opens the selected Google profile in Antigravity CLI. **+ → Gemini · Switchr (Antigravity)**
+opens the default profile on the workspace machine. Both select Gemini 4 Neon (Low).
+The standalone Antigravity entry uses the CLI's own account.
 
-**Gemini sign-in with an eligible Code Assist account.** Open **Powr Pack → Switchr**
-in the workspace where you want the account. The page shows the machine name.
-Choose **Add Gemini account** and enter a short alias. On first launch, Gemini may
-ask whether to trust the new account folder. Then choose **Sign in with Google**.
-For a server login, open the displayed link in your own browser and enter the
-authorization code in that server's Gemini terminal. The restart message comes
-before Google authorization. If you exit partway through adding an account,
-choose **Finish login** on its row to continue. After signing in, type
-`/quit` to finish adding the account. Use **Start** on its row or, on a
-server, **+ → Gemini · Switchr** to launch that server's default account.
-Right-click a Switchr-launched Gemini agent in **Agents** to move its saved
-conversation to another account on the same machine once it is idle.
-Each machine keeps its own account list and credentials. Switchr uses
-subscription sign-in for Claude, ChatGPT sign-in for Codex and Google sign-in
-for Gemini. Check the named configuration file if a launch reports a
-conflicting provider. Gemini profiles share the current project's saved chats.
-Shell history, logs, memory, settings and credentials stay in each profile.
-New profiles restrict the Gemini authentication picker to Google sign-in. To apply
-the same preference to an existing profile, set both `security.auth.selectedType`
-and `security.auth.enforcedType` to `oauth-personal` in that profile's Gemini
-`settings.json`. If the main Gemini profile
-uses the built-in **ANSI Light** or **ANSI** terminal palette, new profiles
-start with that palette. Use Gemini's `/theme` to set it per account.
-Use `/stats` inside Gemini for usage.
+**Add Gemini account** opens Antigravity's Google login for a new alias. Each extra
+alias has its own private home, file-based login and conversation history on that
+machine. Existing alias names and defaults carry over. Choose **Finish login**
+for an extra alias that only has an old Gemini CLI login. Right-click a
+Switchr-managed Antigravity agent to open another account in the same folder in
+a new tab. The original conversation stays with its account.
 
 A remote Linux account can opt into one existing local Codex inference proxy.
 Set its exact `http://127.0.0.1:PORT/v1` address as `openai_base_url` in the
@@ -210,17 +191,8 @@ management use the official endpoints.
 The proxy receives the selected account's native inference requests. For web
 models served by a browser session, the proxy's browser login determines the account.
 
-To enable Gemini's right-click account switch, run
-`~/.local/share/herdr-powrpack/switchr.py hooks enable` on the machine that
-owns the terminal. On a remote installation use
-`~/.local/bin/herdr-switchr hooks enable`. This installs a verified copy of
-the lifecycle hook, replaces the old checkout link and migrates registered
-profiles to private runtime directories. Repeat the command after a hook
-package update. Start a fresh Gemini terminal through Switchr to activate it.
-`hooks disable` removes the managed hooks from every registered profile.
-
 To add a remote server, install this fork on the desktop and connect the
-server in Herdr. On the server, put `hc`, `node`, `gemini` and any
+server in Herdr. On the server, put `hc`, `agy` and any
 installed `claude` or `codex` executables on PATH,
 then run the following as the user that owns its Herdr terminals:
 

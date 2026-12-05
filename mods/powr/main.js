@@ -442,7 +442,7 @@ export default class Powr extends View {
     this.asking = true;
     cx.spawn(async () => {
       try {
-        const remotes = agents().filter(a => ["claude-code", "codex", "gemini", "gemini-cli"].includes(a.app))
+        const remotes = agents().filter(a => ["claude-code", "codex", "antigravity", "agy", "antigravity-cli"].includes(a.app))
           .map(a => terminalRoute(a.address)?.on).filter(Boolean);
         const found = {};
         await Promise.all([null, ...new Set(remotes)].map(async (on) => {
@@ -943,8 +943,9 @@ export default class Powr extends View {
         .child(div().text_size(12).text_color(t.dim).child(usageLine(account))));
     }
     if ((this.accountMachine || account.kind === "gemini") && !renaming) {
-      row.child(this.smallButton(t, `switchr-start-${key}`, account.pending ? "Finish login" : "Start",
-        () => this.accountTab([account.pending ? "login" : "run", account.kind, account.name], `${KIND_NAMES[account.kind]} · ${account.name}`)));
+      const login = account.pending || (account.kind === "gemini" && !account.main && account.usage?.state === "logged-out");
+      row.child(this.smallButton(t, `switchr-start-${key}`, login ? "Finish login" : "Start",
+        () => this.accountTab([login ? "login" : "run", account.kind, account.name], `${KIND_NAMES[account.kind]} · ${account.name}`)));
     }
     if (account.default !== true && !account.pending) {
       row.child(this.smallButton(t, `switchr-default-${key}`, "Make default",
@@ -971,13 +972,12 @@ export default class Powr extends View {
     if (this.accountsNote) page.child(div().pt(6).text_size(12).text_color(t.blocked).child(this.accountsNote));
     for (const kind of Object.keys(KIND_NAMES)) {
       page.child(this.section(t, `${KIND_NAMES[kind]} accounts`));
-      if (kind === "gemini") page.child(line("Personal Google accounts use Antigravity CLI in the + menu."));
+      if (kind === "gemini") page.child(line("Start opens Antigravity CLI with the selected Google account."));
       for (const account of this.accounts.filter((a) => a.kind === kind)) {
         page.child(this.accountRow(t, account));
       }
       if (this.editing?.mode === "add" && this.editing.kind === kind) {
         page.child(h_flex().py(3).child(this.nameField(t)));
-        if (kind === "gemini") page.child(line("Choose Sign in with Google, then enter /quit to finish adding this account."));
       } else {
         page.child(h_flex().py(3).child(this.smallButton(t, `switchr-add-${kind}`,
           `Add ${KIND_NAMES[kind]} account`, (cx) => this.startEditing({ mode: "add", kind }, cx))));
@@ -1026,6 +1026,19 @@ export default class Powr extends View {
   }
 
   moveTo(name, cx) {
+    if (this.agent?.kind === "gemini") {
+      const source = agents().find(a => a.address === this.address);
+      if (!source || !this.route || !this.agent.folder) {
+        this.menuNote = "The original Antigravity tab is no longer available.";
+        cx.notify();
+        return;
+      }
+      run("tab.new", { space: source.space, folder: this.agent.folder, name: `Gemini · ${name}`,
+        argv: switchrArgv(SWITCHR, this.route.on, ["run", "gemini", name]) });
+      const overlay = props()?.overlay;
+      if (overlay) closeOverlay(overlay);
+      return;
+    }
     this.moving = name;
     cx.notify();
     cx.spawn(async () => {
@@ -1060,10 +1073,12 @@ export default class Powr extends View {
     menu.child(div().px(6).pt(2).pb(4).text_size(11).text_color(t.dim)
       .child(`${(KIND_NAMES[agent.kind] ?? agent.kind).toUpperCase()} ACCOUNT`));
     if (this.menuAccounts === null) return menu.child(note("Checking…"));
-    const busy = !["idle", "done", "error"].includes(agent.state);
+    if (agent.kind === "gemini") menu.child(note("Open another account in a new tab."));
+    const busy = agent.kind !== "gemini" && !["idle", "done", "error"].includes(agent.state);
     for (const account of this.menuAccounts.filter((a) => a.kind === agent.kind)) {
       const current = account.name === agent.account;
-      const loggedIn = !account.pending && account.usage?.state !== "logged-out";
+      const loggedIn = !account.pending && (agent.kind === "gemini" && !account.main
+        ? account.usage?.state === "signed-in" : account.usage?.state !== "logged-out");
       const usable = !busy && !current && loggedIn && !this.moving;
       menu.child(h_flex().id(`switchr-to-${account.name}`)
         .items_center().gap(8).px(6).py(4).rounded(6)

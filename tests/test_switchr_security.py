@@ -119,12 +119,12 @@ class SecureProfiles(unittest.TestCase):
             "CODEX_REFRESH_TOKEN_URL_OVERRIDE": "https://example.invalid"}):
             for home in (None, root / "profile"):
                 env = profile_env("gemini", home)
-                self.assertEqual(env["GOOGLE_CLOUD_ACCESS_TOKEN"], "")
-                self.assertEqual(env["CODE_ASSIST_ENDPOINT"], "https://cloudcode-pa.googleapis.com")
-                self.assertEqual(env["GEMINI_CLI_AUTH_OVERRIDE"], "oauth-personal")
-                self.assertIn("https_proxy", env)
-                self.assertIn("NODE_EXTRA_CA_CERTS", env)
-                self.assertEqual(env["NODE_TLS_REJECT_UNAUTHORIZED"], "1")
+                self.assertNotIn("GOOGLE_CLOUD_ACCESS_TOKEN", env)
+                self.assertNotIn("CODE_ASSIST_ENDPOINT", env)
+                if home:
+                    self.assertTrue(env["HOME"].startswith(str(home)))
+                    self.assertIn(env["HOME"], env["DBUS_SESSION_BUS_ADDRESS"])
+                    self.assertEqual(env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "1")
                 self.assertNotIn("ANTHROPIC_AUTH_TOKEN", profile_env("claude", home))
                 env = profile_env("codex", home)
                 self.assertNotIn("OPENAI_IDENTITY_TOKEN_FILE", env)
@@ -136,7 +136,7 @@ class SecureProfiles(unittest.TestCase):
             cfg.mkdir(parents=True)
             (cfg / "settings.json").write_text('{"security":{"auth":{"selectedType":"vertex-ai"}}}')
             with self.assertRaises(SwitchrError):
-                validate_profile("gemini", None, cfg.parent)
+                validate_profile("gemini", None, cfg.parent, ["--settings=other.json"])
             config = root / "codex"
             config.mkdir()
             (config / ".env").write_text("OPENAI_IDENTITY_TOKEN_SOURCE=file\n")
@@ -177,9 +177,9 @@ class SecureProfiles(unittest.TestCase):
             auth.symlink_to(profile / "other.json")
             with self.assertRaises(SwitchrError):
                 validate_profile("codex", profile, root)
-            config = profile / ".gemini"
-            config.mkdir()
-            (config / "oauth_creds.json").write_text('{"type":"service_account"}')
+            config = switchr.agy_token_path(profile)
+            config.parent.mkdir(parents=True)
+            config.symlink_to(auth)
             with self.assertRaises(SwitchrError):
                 validate_profile("gemini", profile, root)
 
@@ -189,11 +189,11 @@ class SecureProfiles(unittest.TestCase):
             ext = config / "extensions/herdr-switchr"
             ext.parent.mkdir(parents=True)
             ext.symlink_to(gemini.SOURCE)
-            switchr.start_gemini({}, {"main": True})
+            switchr.migrate_hooks()
             self.assertFalse(os.path.lexists(ext))
             extra = Path(switchr.add("gemini", "work")["home"]) / ".gemini"
             old = extra / "extensions/herdr-switchr"
-            old.parent.mkdir()
+            old.parent.mkdir(parents=True)
             old.symlink_to(gemini.SOURCE)
             switchr.migrate_hooks()
             self.assertFalse(os.path.lexists(old))

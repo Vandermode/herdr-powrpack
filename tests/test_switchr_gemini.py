@@ -1,6 +1,5 @@
 import json
 import os
-import shlex
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -10,42 +9,41 @@ from test_switchr_move import terminal
 
 
 class GeminiAccounts(unittest.TestCase):
-    def test_new_profile_persists_google_auth_and_only_inherits_ansi_palette(self):
-        with sandbox():
-            main = switchr.main_home("gemini")
-            main.mkdir()
-            (main / "settings.json").write_text('{"ui":{"theme":"ANSI Light"},"hooks":{"example":[]}}')
-            home = Path(switchr.add("gemini", "work")["home"])
-            settings = home / ".gemini/settings.json"
-            self.assertEqual(json.loads(settings.read_text()), {
-                "security": {"auth": {"selectedType": "oauth-personal", "enforcedType": "oauth-personal"}},
-                "ui": {"theme": "ANSI Light"}})
-            settings.write_text('{"ui":{"theme":"Default Light"}}')
-            switchr.prepare_home("gemini", home)
-            self.assertEqual(settings.read_text(), '{"ui":{"theme":"Default Light"}}')
-            (main / "settings.json").write_text('{"ui":{"theme":"/tmp/custom-theme.json"}}')
-            fresh = Path(switchr.add("gemini", "other")["home"]) / ".gemini/settings.json"
-            self.assertNotIn("ui", json.loads(fresh.read_text()))
+    def credential(self, home, email):
+        path = switchr.agy_token_path(home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"auth_method": "consumer", "id_token_email": email,
+                                    "token": {"refresh_token": "fixture"}}))
+        path.chmod(0o600)
+        return path
 
-    def test_incomplete_google_identity_keeps_pending_login_and_cached_credentials(self):
+    def test_both_starts_use_agy_and_gemini_model(self):
+        with sandbox(), patch.object(switchr.os, "execvpe") as launch:
+            for command in (["run", "gemini", "main"], ["run-default", "gemini"]):
+                switchr.main(command)
+                binary, argv, env = launch.call_args.args
+                self.assertEqual((binary, argv), ("agy", ["agy", "--model", "gemini-4-neon-low"]))
+                self.assertEqual(env["SWITCHR_AGY_PROFILE"], str(Path.home()))
+            switchr.run("gemini", "main", ["--model", "explicit-model"])
+            self.assertEqual(launch.call_args.args[1], ["agy", "--model", "explicit-model"])
+
+    def test_incomplete_login_retries_in_same_isolated_profile(self):
         with sandbox():
             home = Path(switchr.add("gemini", "work")["home"])
-            config = home / ".gemini"
-            creds = config / "oauth_creds.json"
-            creds.write_text('{"refresh_token":"test-only"}')
             with self.assertRaisesRegex(switchr.SwitchrError, "Finish login"):
                 switchr.confirm("gemini", "work")
-            self.assertTrue(switchr.account("gemini", "work")["pending"])
-            self.assertTrue(creds.is_file())
-            (config / "google_accounts.json").write_text('{"active":"work@example.test"}')
             with patch.object(switchr.subprocess, "run") as cli:
                 cli.return_value.returncode = 1
                 with self.assertRaisesRegex(switchr.SwitchrError, "exited with status 1"):
                     switchr.login("gemini", "work")
                 self.assertTrue(switchr.account("gemini", "work")["pending"])
-                cli.return_value.returncode = 0
+                def finish(*args, **kwargs):
+                    self.credential(home, "work@example.test")
+                    return type("Finished", (), {"returncode": 0})()
+                cli.side_effect = finish
                 self.assertIn("work@example.test", switchr.login("gemini", "work"))
-                self.assertEqual(cli.call_args.args[0], ["gemini"])
+                self.assertEqual(cli.call_args.args[0], ["agy", "acp", "--login"])
+                self.assertEqual(cli.call_args.kwargs["env"]["HOME"], str(switchr.agy_home(home)))
             self.assertFalse(switchr.account("gemini", "work").get("pending"))
 
     def test_remote_dashboard_lists_all_three_without_polling_providers(self):
@@ -90,39 +88,87 @@ class GeminiAccounts(unittest.TestCase):
             self.assertEqual(switchr.which("gemini"), {})
             hc.assert_called_once_with(["ls"])
 
-    def test_two_accounts_keep_credentials_private_and_share_sessions(self):
+    def test_existing_aliases_and_defaults_use_private_antigravity_logins(self):
         with sandbox() as root:
-            main = switchr.main_home("gemini")
-            main.mkdir()
-            (main / "oauth_creds.json").write_text('{"refresh_token":"fixture"}')
-            (main / "google_accounts.json").write_text('{"active":"main@example.test"}')
+            self.credential(None, "main@example.test")
             entry = switchr.add("gemini", "work")
-            config = Path(entry["home"]) / ".gemini"
-            self.assertFalse((config / "tmp").is_symlink())
-            shared = switchr.gemini.chats_for(config, main, Path.cwd())
-            self.assertEqual((switchr.gemini.project_dir(config, Path.cwd()) / "chats").resolve(), shared)
-            self.assertNotEqual((config / "tmp").resolve(), main / "tmp")
-            self.assertFalse((config / "oauth_creds.json").exists())
-            self.assertFalse((config / "google_accounts.json").exists())
-            (config / "google_accounts.json").write_text('{"active":"work@example.test"}')
+            other = switchr.add("gemini", "another")
+            legacy = Path(entry["home"]) / ".gemini"
+            legacy.mkdir()
+            (legacy / "google_accounts.json").write_text('{"active":"legacy@example.test"}')
             self.assertIsNone(switchr.identity("gemini", entry["home"]))
-            (config / "oauth_creds.json").write_text('{"refresh_token":"fixture"}')
+            self.credential(entry["home"], "work@example.test")
             switchr.confirm("gemini", "work")
+            self.assertIsNone(switchr.identity("gemini", other["home"]))
             self.assertEqual(switchr.usage("gemini", "work")["state"], "signed-in")
             switchr.set_default("gemini", "work")
+            with patch.object(switchr.os, "execvpe") as launch:
+                switchr.main(["run-default", "gemini"])
+                self.assertEqual(launch.call_args.args[2]["HOME"], str(switchr.agy_home(entry["home"])))
             menu = json.loads((root / "herdr/programs.json").read_text())["programs"]
             self.assertEqual(menu["switchr-gemini--default"]["run"][1:], ["run", "gemini", "work"])
-            self.assertNotIn("gemini", menu)
-            self.assertIn("switchr-gemini-main", menu)
-            with patch.dict(os.environ, {"GOOGLE_APPLICATION_CREDENTIALS": "/elsewhere"}):
-                env = switchr.account_environment("gemini", entry)
-                self.assertEqual(env["GEMINI_CLI_HOME"], entry["home"])
-                self.assertEqual(env["GOOGLE_APPLICATION_CREDENTIALS"], "")
-                self.assertEqual(env["GEMINI_FORCE_FILE_STORAGE"], "true")
+            self.assertEqual(menu["switchr-remote-gemini"]["name"], "Gemini · Switchr (Antigravity)")
             switchr.rename("gemini", "work", "office")
+            self.assertEqual(switchr.usage("gemini", "office")["state"], "signed-in")
             switchr.remove("gemini", "office")
-            self.assertTrue((main / "tmp").is_dir())
             self.assertEqual(switchr.identity("gemini", None)["email"], "main@example.test")
+
+    def test_login_status_and_provider_guards(self):
+        with sandbox(), patch.dict(os.environ, {"AGY_ADC_AUTH": "true", "AGY_LLM_GATEWAY_URL": "outside",
+                                               "GEMINI_API_KEY": "example", "ANTIGRAVITY_APP_DATA_DIR": "/elsewhere"}):
+            self.assertEqual(switchr.usage("gemini", "main")["state"], "unknown")
+            entry = switchr.add("gemini", "work")
+            env = switchr.account_environment("gemini", entry)
+            for key in ("AGY_ADC_AUTH", "AGY_LLM_GATEWAY_URL", "GEMINI_API_KEY", "ANTIGRAVITY_APP_DATA_DIR"):
+                self.assertNotIn(key, env)
+            token = self.credential(entry["home"], "old@example.test")
+            data = json.loads(token.read_text())
+            data["token"] = {"access_token": "fixture", "expiry": "2000-01-01T00:00:00Z"}
+            token.write_text(json.dumps(data))
+            self.assertIsNone(switchr.identity("gemini", entry["home"]))
+            (token.parent / "settings.json").write_text('{"modelProvider":"gemini"}')
+            with self.assertRaisesRegex(switchr.SwitchrError, "modelProvider"):
+                switchr.run("gemini", "work", [])
+
+    def test_legacy_process_still_prevents_removing_its_alias(self):
+        import subprocess
+        import sys
+        with sandbox():
+            entry = switchr.add("gemini", "work")
+            with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"],
+                                  env={**os.environ, "GEMINI_CLI_HOME": entry["home"]}) as proc:
+                try:
+                    with self.assertRaisesRegex(switchr.SwitchrError, "in use"):
+                        switchr.remove("gemini", "work")
+                finally:
+                    proc.terminate()
+            self.assertTrue(Path(entry["home"]).is_dir())
+
+    def test_legacy_default_cannot_launch_a_rejected_duplicate(self):
+        from types import SimpleNamespace
+        with sandbox():
+            self.credential(None, "main@example.test")
+            extra = switchr.add("gemini", "old")
+            reg = switchr.load_registry()
+            reg["accounts"][0].pop("pending")
+            reg["default"]["gemini"] = "old"
+            switchr.save_registry(reg)
+            def authorize(*args, **kwargs):
+                self.credential(extra["home"], "main@example.test")
+                return SimpleNamespace(returncode=0)
+            with patch.object(switchr.subprocess, "run", side_effect=authorize), patch.object(switchr.os, "execvpe") as launch:
+                with self.assertRaises(switchr.DuplicateAntigravityLogin):
+                    switchr.run("gemini", "old", [])
+                self.assertTrue(switchr.account("gemini", "old")["pending"])
+                self.assertEqual(switchr.default_name("gemini"), "old")
+                launch.assert_not_called()
+            def different(argv, **kwargs):
+                self.assertEqual(argv[0], "agy")
+                self.credential(extra["home"], "different@example.test")
+                return SimpleNamespace(returncode=0)
+            with patch.object(switchr.subprocess, "run", side_effect=different):
+                switchr.login("gemini", "old")
+            self.assertFalse(switchr.account("gemini", "old").get("pending"))
 
     def test_existing_registry_and_duplicate_login(self):
         with sandbox():
@@ -132,31 +178,11 @@ class GeminiAccounts(unittest.TestCase):
             with patch.object(switchr, "identity", return_value={"email": "same@example.test", "org": None}):
                 with self.assertRaisesRegex(switchr.SwitchrError, "already"):
                     switchr.confirm("gemini", "work")
-            self.assertIsNone(switchr.account("gemini", "work"))
+            self.assertTrue(switchr.account("gemini", "work")["pending"])
             self.assertEqual(switchr.default_name("claude"), "personal")
 
-    def test_move_uses_active_session_and_drops_original_prompt(self):
-        sid = "01234567-89ab-4cde-8fab-0123456789ab"
-        calls = []
-        source = terminal(10, "gemini", ["gemini", "-m", "sample", "-i", "old prompt"])
-        infos = iter([source, source,
-                      terminal(11, "bash"), terminal(12, "gemini")])
-
-        def fake_hc(args):
-            calls.append(args)
-            if args[0] == "get":
-                info = next(infos)
-                info["foreground"]["cwd"] = str(Path.cwd())
-                return info
-            return {}
-
-        with sandbox(), patch.object(switchr, "_hc", side_effect=fake_hc), \
-                patch.object(switchr, "account", return_value={"name": "work"}), \
-                patch.object(switchr, "identity", return_value={"email": "fixture@example.invalid"}), \
-                patch.object(switchr, "_gemini_record", return_value=sid), \
-                patch.object(switchr, "require_gemini_hooks"), \
-                patch.object(switchr, "process_start", return_value="123"), \
-                patch.object(switchr.gemini, "saved", return_value=True), \
-                patch.object(switchr, "account_of", side_effect=lambda pid, kind: (kind, "main" if pid == 10 else "work")):
-            self.assertTrue(switchr.move("t1", "work")["ok"])
-        self.assertEqual(shlex.split(calls[-2][2])[1:], ["run", "gemini", "work", "--", "-m", "sample", "--resume", sid])
+    def test_move_leaves_private_antigravity_conversations_running(self):
+        with patch.object(switchr, "_hc", return_value=terminal(10, "agy")) as hc:
+            self.assertIn("open the other account", switchr.move("t1", "work")["message"])
+            hc.assert_called_once_with(["get", "t1"])
+        self.assertIsNone(switchr.agent_kind({"argv": ["gemini"]}))
