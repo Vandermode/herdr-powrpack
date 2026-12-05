@@ -29,7 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import switchr_gemini as gemini
-from switchr_proxy import start_relay
+import powr_session_switch as desktop_session
+from switchr_proxy import RelayProfile, start_relay
 from switchr_profile import AGY_MODEL, agy_home, agy_token_path, CODEX_ENDPOINTS, SwitchrError, profile_env, validate_profile
 
 # ---------------------------------------------------------------- constants
@@ -1046,8 +1047,8 @@ def codex_proxy_environment(env, endpoints):
         env["no_proxy"] = env["NO_PROXY"] = bypass
 
 
-def run(kind, name, args):
-    if kind == "codex" and os.environ.get("SWITCHR_REMOTE") == "1" and "--no-daemon" not in args:
+def prepare_agent(kind, name, args, *, shareable=False, moving=False):
+    if not shareable and kind == "codex" and os.environ.get("SWITCHR_REMOTE") == "1" and "--no-daemon" not in args:
         args = ["--no-daemon", *args]
     _, argv = launch_argv(kind, name, args)
     entry = account(kind, name)
@@ -1067,10 +1068,54 @@ def run(kind, name, args):
         endpoints, proxy = verified
         codex_proxy_environment(env, endpoints)
         if proxy:
+            if shareable:
+                env = RelayProfile(env)
             endpoints["openai_base_url"] = start_relay(*proxy, env)
         argv[1:1] = codex_profile_flags(endpoints)
     if kind == "claude":
-        claude_profile_status(_claude_auth_status(entry.get("home")))
+        status = claude_profile_status(_claude_auth_status(entry.get("home")))
+        if moving and not status["loggedIn"]:
+            raise SwitchrError("Sign in on the target Claude account before moving.")
+    return argv, env, entry["name"] if kind != "gemini" or verified else None
+
+
+def prepare_shareable_move(kind, source, name, saved, source_env):
+    target = account(kind, name)
+    if kind not in ("codex", "claude") or target is None or target.get("pending") or not account(kind, source):
+        raise SwitchrError("Select a confirmed Switchr account on this machine.")
+    if kind == "codex" and identity(kind, target.get("home")) is None:
+        raise SwitchrError("Sign in on the target Codex account before moving.")
+    if target.get("home"):
+        prepare_home(kind, Path(target["home"]))
+    if saved:
+        if str(uuid.UUID(saved)) != saved:
+            raise SwitchrError("Invalid native conversation identity.")
+        store = "sessions" if kind == "codex" else "projects"
+        shared = (main_home(kind) / store).resolve()
+        source_home = Path(source_env.get(ENV[kind]) or main_home(kind))
+        target_home = Path(target.get("home") or main_home(kind))
+        if (source_home / store).resolve() != shared or (target_home / store).resolve() != shared:
+            raise SwitchrError("The two accounts do not share this conversation store. Use Start for a new tab.")
+        pattern = f"*/*/*/rollout-*-{saved}.jsonl" if kind == "codex" else f"*/{saved}.jsonl"
+        matches = [path for path in shared.glob(pattern) if path.is_file() and not path.is_symlink()
+                   and path.resolve().is_relative_to(shared)]
+        if len(matches) != 1 or kind == "codex" and not _codex_rollout_is_main(matches[0], saved):
+            raise SwitchrError("Could not verify the saved conversation. The source account remains active.")
+    argv, env, _ = prepare_agent(kind, name, [], shareable=True, moving=True)
+    return argv, env
+
+
+def run(kind, name, args, *, shareable=False):
+    argv, env, label = prepare_agent(kind, name, args, shareable=shareable)
+    if shareable:
+        from powr_session import SessionError, launch
+        try:
+            return launch(AGENT[kind], label, argv, env, core_env=os.environ, prepare_move=prepare_shareable_move)
+        except SessionError as error:
+            raise SwitchrError(str(error)) from None
+        finally:
+            if isinstance(env, RelayProfile):
+                env.close()
     try:
         os.execvpe(argv[0], argv, env)
     except OSError as error:
@@ -1191,16 +1236,34 @@ def which(kind_filter=None):
     terminals = listing.get("terminals", []) if isinstance(listing, dict) else listing
     for item in terminals or []:
         reported = HC_AGENTS.get(item.get("agent"))
-        if not reported or (kind_filter and reported != kind_filter):
-            continue
         address = item.get("address")
         if not address or "/" in address:
             continue  # The PID in a qualified terminal belongs to another machine.
+        managed = desktop_session.possible(address)
+        if not managed and (not reported or (kind_filter and reported != kind_filter)):
+            continue
         try:
             info = _hc(["get", address])
         except SwitchrError:
             continue
         foreground = info.get("foreground") or {}
+        if managed:
+            try:
+                pinned = desktop_session.connect(address, foreground.get("pid"))
+                desc = desktop_session.request(pinned, "describe") if pinned else None
+            except (ValueError, OSError):
+                continue
+            if desc and desc.get("ok"):
+                kind = "gemini" if desc["app"] == "agy" else desc["app"]
+                name = desc["account"]
+                if name and (not kind_filter or kind == kind_filter):
+                    reg = load_registry()
+                    out[address] = {"kind": kind, "account": name, "color": color_of(kind, name, reg),
+                                    "main": name == reg["main"].get(kind, "main"), "state": desc["status"],
+                                    "instance": desc["instance"]}
+                    if kind == "gemini":
+                        out[address]["folder"] = foreground.get("cwd")
+                continue
         kind = agent_kind(foreground)
         if reported == "gemini" and kind != reported:
             continue
@@ -1411,7 +1474,7 @@ def _wait(address, done, seconds):
         _sleep(POLL)
 
 
-def move(address, name):
+def move(address, name, *, expected_instance=None):
     """Quit the idle agent in `address` and start it again on account `name`, same conversation."""
     if "/" in address:
         return _result(False, "Run Switchr on the terminal's machine using its local terminal ID.")
@@ -1420,6 +1483,25 @@ def move(address, name):
     except SwitchrError as error:
         return _result(False, f"Could not read that terminal: {error}")
     foreground = info.get("foreground") or {}
+    foreground_pid = foreground.get("pid")
+    try:
+        target = desktop_session.connect(address, foreground_pid)
+        if target:
+            desc = desktop_session.request(target, "describe")
+            if not desc.get("ok") or expected_instance is not None and expected_instance != desc.get("instance"):
+                return _result(False, "The selected desktop agent changed. Reopen the account menu.")
+            result = desktop_session.request(target, "move", instance=desc["instance"], target=name)
+            return _result(result["ok"], f"Switched to {name}. Reopen the session on the phone." if result["ok"]
+                           else result.get("error", "Could not switch this session."))
+        if expected_instance is not None:
+            return _result(False, "The selected shareable agent ended.")
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return _result(False, f"Could not reach the selected desktop agent: {exc}")
+    if isinstance(foreground_pid, int):
+        with contextlib.suppress(OSError):
+            environ = _proc_path(foreground_pid, "environ").read_bytes().split(b"\0")
+            if any(item.startswith(b"POWR_SHAREABLE_CHILD=") for item in environ):
+                return _result(False, "Open a new shareable session to change its account.")
     kind = agent_kind(foreground)
     if kind is None:
         return _result(False, "No supported CLI is running in that terminal.")
@@ -1541,6 +1623,9 @@ def build_parser():
     run_cmd.add_argument("kind", choices=KINDS)
     run_cmd.add_argument("name")
     run_cmd.add_argument("args", nargs=argparse.REMAINDER)
+    shared = sub.add_parser("shareable", help="start an opt-in session for manual sharing from the desktop")
+    shared.add_argument("kind", choices=("codex", "claude", "agy"))
+    shared.add_argument("name", nargs="?", help="Switchr account (defaults to this machine's selected account)")
     run_default = sub.add_parser("run-default", help="start the default account on this machine")
     run_default.add_argument("kind", choices=KINDS)
     run_default.add_argument("args", nargs=argparse.REMAINDER)
@@ -1568,6 +1653,7 @@ def build_parser():
     move_cmd = sub.add_parser("move", help="move an idle agent to another account, same conversation")
     move_cmd.add_argument("address")
     move_cmd.add_argument("name")
+    move_cmd.add_argument("--instance", help="expected shareable desktop instance")
     move_cmd.add_argument("--json", action="store_true")
     default_cmd = sub.add_parser("default", help="start new agents of a kind on this account")
     default_cmd.add_argument("kind", choices=KINDS)
@@ -1581,13 +1667,19 @@ def build_parser():
 
 def main(argv=None):
     options = build_parser().parse_args(argv)
-    if options.command in ("run", "run-default"):
-        args = options.args
+    if options.command in ("run", "run-default", "shareable"):
+        args = getattr(options, "args", [])
         if args and args[0] == "--":
             args = args[1:]
-        name = default_name(options.kind) if options.command == "run-default" else options.name
+        kind = "gemini" if options.command == "shareable" and options.kind == "agy" else options.kind
+        name = getattr(options, "name", None) or default_name(kind)
+        if options.command == "shareable" and options.kind == "agy" and name == "default" and not account(kind, name):
+            name = default_name(kind)
         try:
-            run(options.kind, name, args)
+            if options.command == "shareable":
+                run(kind, name, args, shareable=True)
+            else:
+                run(options.kind, name, args)
         except (SwitchrError, OSError) as error:
             return f"switchr: {error}"
         return
@@ -1616,7 +1708,8 @@ def main(argv=None):
                 for address, row in found.items():
                     print(f"{address:8}{row['kind']:7}{row['account']:24}{row['state']}")
         elif options.command == "move":
-            result = move(options.address, options.name)
+            result = (move(options.address, options.name, expected_instance=options.instance) if options.instance
+                      else move(options.address, options.name))
             print(json.dumps(result) if options.json else f"switchr: {result['message']}")
             return 0 if result["ok"] else 1
         elif options.command == "default":
