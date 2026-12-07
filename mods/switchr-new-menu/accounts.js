@@ -31,7 +31,7 @@ export function agentMenu(agents, codex, launcher) {
   const agy = installed("agy") ?? installed("antigravity");
   const gemini = agy && launcher && { ...agy, key: "gemini-antigravity", name: "Gemini (Antigravity)",
     icon: "icons/antigravity.svg", tint: false, run: launcher(["run-default", "gemini"]) };
-  return [...codex, claude, gemini].filter(Boolean);
+  return [...codex, claude, gemini, installed("grok")].filter(Boolean);
 }
 
 // Match the terminal that Herdr actually started. Space and tab names can be edited.

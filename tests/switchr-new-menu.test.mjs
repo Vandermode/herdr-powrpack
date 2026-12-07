@@ -33,6 +33,15 @@ test("a remote launcher works even when the desktop's native override is unavail
   assert.throws(() => codexAccounts(programs, [], remote));
 });
 
+test("Grok follows the account entries and uses the active machine's native command", () => {
+  const grok = { ...program("grok"), name: "Grok", run: ["grok", "--example"], icon: "icons/grok.svg" };
+  const codex = program("codex"), claude = program("claude");
+  for (const launcher of [null, remote]) {
+    assert.deepEqual(agentMenu([grok, claude], [codex], launcher), [codex, claude, grok]);
+    assert.deepEqual(agentMenu([{ ...grok, installed: false }], [], launcher), []);
+  }
+});
+
 test("without Switchr no unmanaged Gemini credential path is offered", () => {
   const codex = program("codex");
   const agy = { ...program("agy"), run: ["agy", "--model", "example"] };

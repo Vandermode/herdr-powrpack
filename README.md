@@ -93,7 +93,8 @@ active machine's Codex accounts directly in the tab bar's **+** menu.
 Press **Ctrl+Shift+A**, release it, then press the digit beside the account.
 With the two accounts `main` and `secondary`, **1** starts **Codex · main** and
 **2** starts **Codex · secondary**. Claude Code and Gemini (Antigravity) follow
-the machine's Codex accounts. A pending account keeps its digit and opens its
+the machine's Codex accounts. Grok appears after them when its CLI is installed
+on the selected machine and launches with its own login. A pending account keeps its digit and opens its
 sign-in tab. Other programs are hidden from this launcher.
 The installer preserves any different action you already assigned to the shortcut.
 
