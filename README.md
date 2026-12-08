@@ -86,6 +86,26 @@ Herdr tab and pane to the foreground. If the session has closed or its
 machine is offline, Windows shows a status message. To stop future automatic starts, remove
 **Herdr Agent Notifications** from your Windows Startup folder.
 
+### macOS agent notifications
+
+The Mac preset installs a per-user listener for local and connected remote
+agents. A transition to `blocked` posts **needs input**. Finishing a turn
+posts **finished a turn**. Both go to Notification Center, including while
+another application is frontmost. Click a banner to activate Herdr. When Core
+identifies the original agent process, the click also selects its session.
+
+For a standalone install, make `hc`, `herdr-app` and `terminal-notifier` 3
+available on PATH, then run this from the checkout in a logged-in Mac desktop:
+
+```sh
+python3 scripts/macos_agent_notifications.py install
+```
+
+Allow **terminal-notifier** when macOS first asks. You can change banner style
+in **System Settings → Notifications → terminal-notifier**. The listener starts
+at login. To uninstall it, run `launchctl bootout "gui/$(id -u)/dev.herdr.powrpack.agent-notifications"`
+and remove `~/Library/LaunchAgents/dev.herdr.powrpack.agent-notifications.plist`.
+
 ## Modules
 
 In a personal layout using Herdr's standard + menu, enabling Switchr lists the
