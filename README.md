@@ -71,17 +71,17 @@ The installer is safe to run again, for example after `git pull`. It:
 5. makes Switchr's copy of Herdr's Agents list (see [Switchr](#switchr)) and
    lists your extra accounts in the new-agent menu.
 
-### Windows completion notifications
+### Windows agent notifications
 
-To show native Windows banners when a local or connected remote agent finishes
-a turn, run this once from the checkout in Windows:
+To show native Windows banners when a local or connected remote agent reports
+that it needs input (`blocked`) or finishes a turn, run this once from the checkout in Windows:
 
 ```powershell
 powershell.exe -NoProfile -File .\scripts\windows-agent-notifications.ps1 -Install
 ```
 
 The listener starts immediately and at sign-in. Click a banner or its entry
-in Windows Notification Center (**Win+N**) to bring the finished agent's
+in Windows Notification Center (**Win+N**) to bring that agent's
 Herdr tab and pane to the foreground. If the session has closed or its
 machine is offline, Windows shows a status message. To stop future automatic starts, remove
 **Herdr Agent Notifications** from your Windows Startup folder.

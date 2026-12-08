@@ -73,7 +73,7 @@ function Open-Thread {
                             Start-Sleep -Milliseconds 150
                         }
                         if ([Herdr.NotificationWindow]::GetForegroundWindow() -eq $hwnd) { return $true }
-                        Show-StatusNotice 'Thread selected in Herdr' 'Select Herdr on the taskbar to see the finished thread.'
+                        Show-StatusNotice 'Thread selected in Herdr' 'Select Herdr on the taskbar to see the thread.'
                         return $true
                     }
                 }

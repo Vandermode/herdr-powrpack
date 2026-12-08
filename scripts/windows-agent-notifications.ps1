@@ -56,7 +56,7 @@ function Install-HerdrNotifications {
     Set-Item -LiteralPath "$protocol\shell\open\command" -Value $handler
     $link.TargetPath = $powershell
     $link.Arguments = $arguments
-    $link.Description = 'Show Windows notifications for completed Herdr agent turns.'
+    $link.Description = 'Show Windows notifications when a Herdr agent needs input or finishes.'
     $link.Save()
     if ($updated) {
         $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
@@ -68,7 +68,7 @@ function Install-HerdrNotifications {
     Start-Process -FilePath $powershell -ArgumentList $arguments -WindowStyle Hidden
 }
 
-function New-Completion($entry, $address) {
+function New-AgentAlert($entry, $address) {
     $machine = if ($address.Contains('/')) { $address.Split('/')[0] } else { 'This computer' }
     $app = switch ($entry.App) {
         'codex' { 'Codex' }
@@ -77,7 +77,8 @@ function New-Completion($entry, $address) {
         default { if ($entry.App) { $entry.App } else { 'Agent' } }
     }
     $where = if ($entry.Where) { $entry.Where } else { $address }
-    [pscustomobject]@{ Title = "$app finished a turn"; Body = "$machine | $where"
+    $title = if ($entry.State -eq 'blocked') { "$app needs input" } else { "$app finished a turn" }
+    [pscustomobject]@{ Title = $title; Body = "$machine | $where"
         Target = @{ Address = $address; Created = $entry.Created; ProcessId = $entry.ProcessId
             ForegroundId = $entry.ForegroundId; ForegroundName = $entry.ForegroundName; Agent = $entry.App } }
 }
@@ -92,7 +93,7 @@ function Test-HerdrTargetRecord($target, $record) {
         $target.ForegroundName -eq $record.foreground.name)
 }
 
-function Update-TerminalRecord($terminals, $record) {
+function Update-TerminalRecord($terminals, $record, [switch]$NewTerminal) {
     $address = $record.address
     if (!$address) { return }
     if ($record.state -ne 'live') { $terminals.Remove($address); return }
@@ -101,14 +102,21 @@ function Update-TerminalRecord($terminals, $record) {
         ForegroundId = $record.foreground.pid; ForegroundName = $record.foreground.name
         Created = $record.created_ms; ProcessId = $record.pid; Turn = $record.turn; Announced = $record.status.state -eq 'done' }
     $terminals[$address] = $entry
+    if ($entry.State -eq 'blocked') {
+        if (($NewTerminal -and !$old) -or ($old -and $entry.Created -eq $old.Created -and
+            $entry.ProcessId -eq $old.ProcessId -and $old.State -ne 'blocked')) {
+            New-AgentAlert $entry $address
+        }
+        return
+    }
     if (!$old -or !$old.Created -or $entry.Created -ne $old.Created -or !$old.ProcessId -or $old.ProcessId -ne $entry.ProcessId) { return }
     if ($old.State -eq 'working' -and $entry.State -in 'idle', 'done' -and $entry.Turn -gt $old.Turn) {
         $entry.Announced = $true
-        New-Completion $entry $address
+        New-AgentAlert $entry $address
     } elseif ($entry.State -eq 'idle') { $entry.Announced = $old.Announced }
 }
 
-function Get-HerdrCompletion($terminals, $message) {
+function Get-HerdrAgentAlert($terminals, $message) {
     # The first snapshot seeds state silently. Later snapshots can confirm the
     # end of a turn already in progress before a disconnect or a missed event.
     if ($message.method -eq 'missed') { $message = $message.params }
@@ -127,8 +135,8 @@ function Get-HerdrCompletion($terminals, $message) {
     if (!$address) { return }
     $data = $eventData.data
     switch ($eventData.type) {
-        'created' { Update-TerminalRecord $terminals $data }
-        'restarted' { $terminals.Remove($address); Update-TerminalRecord $terminals $data }
+        'created' { Update-TerminalRecord $terminals $data -NewTerminal }
+        'restarted' { $terminals.Remove($address); Update-TerminalRecord $terminals $data -NewTerminal }
         'turn' { if ($terminals.ContainsKey($address)) { $terminals[$address].Turn = $data.turn } }
         'foreground' {
             if ($terminals.ContainsKey($address)) {
@@ -148,10 +156,14 @@ function Get-HerdrCompletion($terminals, $message) {
             $entry.State = $after
             if ($data.status.app) { $entry.App = $data.status.app }
             if (!$after) { $entry.App = $null; $entry.Announced = $false; return }
-            if ($after -in 'working', 'blocked', 'error') { $entry.Announced = $false; return }
+            if ($after -in 'working', 'blocked', 'error') {
+                $entry.Announced = $false
+                if ($after -eq 'blocked' -and $before -ne 'blocked') { New-AgentAlert $entry $address }
+                return
+            }
             if (!$entry.Announced -and ($after -eq 'done' -or ($before -eq 'working' -and $after -eq 'idle'))) {
                 $entry.Announced = $true
-                New-Completion $entry $address
+                New-AgentAlert $entry $address
             }
         }
     }
@@ -227,7 +239,7 @@ function Watch-HerdrAgents {
                 & $core.File @arguments events --json | ForEach-Object {
                     try {
                         $message = $json.DeserializeObject($_)
-                        foreach ($completion in (Get-HerdrCompletion $terminals $message)) {
+                        foreach ($completion in (Get-HerdrAgentAlert $terminals $message)) {
                             # A very fast first turn can precede the core's first
                             # foreground-process sample (about twice per second).
                             $target = $completion.Target
