@@ -1,7 +1,7 @@
 """A local copy of Herdr's Agents list with a Switchr badge and menu.
 
 Herdr's list is its own mod and cannot be decorated from outside, so the
-installer clones it (`switchr-agents`) and patches three places. Herdr's code
+installer clones it (`switchr-agents`) and patches the row presentation. Herdr's code
 is never stored in this repo: only these anchors and the small addon.
 """
 import json
@@ -13,7 +13,8 @@ from pathlib import Path
 ADDON = Path(__file__).resolve().parent / "mods" / "switchr-agents-addon" / "switchr.js"
 COPY = "switchr-agents"
 
-IMPORT = 'import { switchrBadge, switchrColor, switchrMenu } from "./switchr.js";'
+OLD_IMPORT = 'import { switchrBadge, switchrColor, switchrMenu } from "./switchr.js";'
+IMPORT = 'import { switchrBadge, switchrColor, switchrMenu, switchrFolderNames } from "./switchr.js";'
 MACHINE = '.when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))'
 BADGE = '.when(Boolean(switchrBadge(a)), el => el.child(div().flex_none().px(5).rounded(4).border_1().border_color(switchrColor(a, t)).text_size(10).text_color(switchrColor(a, t)).child(switchrBadge(a))))'
 CLICK = '.on_click(() => run("pane.focus", { pane: a.pane }))'
@@ -46,6 +47,17 @@ def _last_import_end(lines):
 def patch(source):
     if IMPORT in source:
         return source
+    snapshot = "const all = terminals();"
+    prefix = "full ? a.space_name ||"
+    _once(source, snapshot, "terminal snapshot")
+    _once(source, prefix, "agent row prefix")
+    source = source.replace(snapshot, snapshot + "\n    const folders = switchrFolderNames(all);"
+                            "\n    const prefix = a => folders.get(a.address) || a.space_name;")
+    source = source.replace(prefix, "full ? prefix(a) ||")
+    # Disambiguate automatic tab numbers by the same prefix the row displays.
+    source = source.replace(r"${a.space_name}\u0000", r"${prefix(a)}\u0000")
+    if OLD_IMPORT in source:
+        return source.replace(OLD_IMPORT, IMPORT)
     _once(source, MACHINE, "machine label")
     # The row's click is the one right after its hover; a smaller row above has a click too.
     row = list(HOVER_CLICK.finditer(source))

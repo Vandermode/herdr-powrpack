@@ -6,7 +6,7 @@ from pathlib import Path
 import agents_patch
 
 FIXTURE = (Path(__file__).parent / "fixtures" / "agents-main.min.js").read_text()
-IMPORT = 'import { switchrBadge, switchrColor, switchrMenu } from "./switchr.js";'
+IMPORT = 'import { switchrBadge, switchrColor, switchrMenu, switchrFolderNames } from "./switchr.js";'
 BADGE = '.when(Boolean(switchrBadge(a)), el => el.child(div().flex_none().px(5).rounded(4).border_1().border_color(switchrColor(a, t)).text_size(10).text_color(switchrColor(a, t)).child(switchrBadge(a))))'
 MENU = '.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); switchrMenu(a); })'
 CLICK = '.on_click(() => run("pane.focus", { pane: a.pane }))'
@@ -19,6 +19,7 @@ class PatchTests(unittest.TestCase):
         last_import = max(i for i, l in enumerate(lines) if l.startswith("import "))
         self.assertEqual(lines[last_import].strip(), IMPORT)
         self.assertEqual(out.count(IMPORT), 1)
+        self.assertIn("full ? prefix(a) ||", out)
         machine = out.index("child(machine)))")
         self.assertEqual(out.count(BADGE), 1)
         self.assertGreater(out.index(BADGE), machine)
@@ -29,6 +30,14 @@ class PatchTests(unittest.TestCase):
     def test_patch_is_idempotent(self):
         once = agents_patch.patch(FIXTURE)
         self.assertEqual(agents_patch.patch(once), once)
+
+    def test_upgrades_an_existing_badged_copy(self):
+        legacy = FIXTURE.replace('const sub =', agents_patch.OLD_IMPORT + '\nconst sub =')
+        legacy = legacy.replace(agents_patch.MACHINE, agents_patch.MACHINE + '\n        ' + BADGE)
+        out = agents_patch.patch(legacy)
+        self.assertEqual(out.count(BADGE), 1)
+        self.assertIn("folders.get(a.address) || a.space_name", out)
+        self.assertIn("full ? prefix(a) ||", out)
 
     def test_patch_reports_missing_anchor(self):
         for anchor in (CLICK, "child(machine)))"):
