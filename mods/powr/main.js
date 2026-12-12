@@ -1033,6 +1033,7 @@ export default class Powr extends View {
   }
 
   moveTo(name, cx) {
+    if (this.agent?.launchOnly) return;
     if (this.agent?.kind === "gemini") {
       const source = agents().find(a => a.address === this.address);
       if (!source || !this.route || !this.agent.folder) {
@@ -1081,6 +1082,9 @@ export default class Powr extends View {
     menu.child(div().px(6).pt(2).pb(4).text_size(11).text_color(t.dim)
       .child(`${(KIND_NAMES[agent.kind] ?? agent.kind).toUpperCase()} ACCOUNT`));
     if (this.menuAccounts === null) return menu.child(note("Checking…"));
+    if (agent.launchOnly) {
+      return menu.child(note(`Started as ${agent.account}. Switchr cannot verify this session for an in-place move. Use + to start another account.`));
+    }
     if (agent.kind === "gemini") menu.child(note("Open another account in a new tab."));
     const busy = agent.kind !== "gemini" && !["idle", "done", "error"].includes(agent.state);
     for (const account of this.menuAccounts.filter((a) => a.kind === agent.kind)) {

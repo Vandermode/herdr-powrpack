@@ -219,6 +219,12 @@ right-press menu; switching it off puts Herdr's own list back.
   Switchr page to pick one of the terminal's six colours; the colours follow
   the theme.
 
+On Linux, some Codex versions hide foreground details from Herdr. For an
+explicit Switchr launch, the badge can still show the profile selected at
+startup while the original shell is waiting for that Codex process. This
+label alone cannot authorize a move. The account menu explains when you
+need to use **+** to start another account in a separate tab.
+
 Every extra Claude or Codex account shares instructions, memory, skills, settings and history
 with the main one; only the login is its own. So a moved agent keeps all of it.
 User-wide changes made inside an extra-account session (a new MCP server, a

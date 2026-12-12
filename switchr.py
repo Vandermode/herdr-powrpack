@@ -1229,6 +1229,75 @@ def account_of(pid, kind=None):
     return kind, reg["main"].get(kind, "main")
 
 
+def _codex_launch_name(argv):
+    """Only the explicit account forms used by the + menu and Switchr Start."""
+    if argv[:4] == ["sh", "-c", 'exec "$HOME/.local/bin/herdr-switchr" "$@"', "herdr-switchr"]:
+        args = argv[4:]
+    elif argv and argv[0] in (
+        "herdr-switchr", str(Path.home() / ".local/bin/herdr-switchr"),
+        str(Path.home() / ".local/share/herdr-powrpack-wsl/bin/switchr"),
+        str(Path(__file__).resolve()),
+    ):
+        args = argv[1:]
+    else:
+        return None
+    if len(args) < 3 or args[:2] != ["run", "codex"] or args[3:] not in ([], ["--", "--no-daemon"]):
+        return None
+    name = args[2]
+    entry = account("codex", name) if NAME_RE.fullmatch(name) else None
+    return name if entry and not entry.get("pending") else None
+
+
+def _job(pid):
+    """Stable parts of Linux proc stat plus the current foreground process group."""
+    text = _proc_path(pid, "stat").read_text()
+    head, tail = text.rsplit(") ", 1)
+    fields = tail.split()
+    if fields[0] in ("Z", "X", "x"):
+        raise ValueError("Process exited")
+    # comm, start ticks, parent, process group, session, controlling tty, foreground group
+    return head.split("(", 1)[1], int(fields[19]), *map(int, fields[1:6])
+
+
+def _codex_launch_badge(info):
+    """Display only. A protected Codex can hide its cwd, so Core omits foreground.
+
+    Herdr's original argv survives after the agent exits. The live parent must
+    still be waiting in the launch wrapper, which execs a different shell on
+    return. Never infer an account from a tab title, cwd or default account.
+    """
+    pid, argv = info.get("pid"), info.get("argv")
+    if (info.get("state") != "live" or (info.get("status") or {}).get("app") != "codex"
+            or not isinstance(pid, int) or pid <= 1 or not isinstance(argv, list)
+            or not all(isinstance(s, str) for s in argv) or len(argv) < 5
+            or argv[:2] != ["sh", "-c"] or argv[3] != "sh"):
+        return None
+    name = _codex_launch_name(argv[4:])
+    if not name:
+        return None
+    try:
+        parent = _job(pid)
+        shell, _, _, group, session, tty, fg = parent
+        if (shell not in SHELLS or group != pid or session != pid or not tty or fg <= 1 or fg == pid
+                or _proc_path(pid, "stat").stat().st_uid != os.getuid()):
+            return None
+        child = _job(fg)
+        if child[0] != "codex" or child[2:] != (pid, fg, session, tty, fg):
+            return None
+        # Compare the shell's argv as separate words. Never evaluate the command
+        # or inspect the protected child's environment, file descriptors or cwd.
+        cmd = _proc_path(pid, "cmdline").read_bytes().split(b"\0")
+        script = 'command $argv[2..]; exec $argv[1] -li' if shell == "fish" else '"$@"; exec "$0" -li'
+        if (os.path.basename(cmd[0]) != os.fsencode(shell)
+                or cmd != [cmd[0], b"-lic", os.fsencode(script), cmd[0], *map(os.fsencode, argv[4:]), b""]):
+            return None
+        if _job(fg) == child and _job(pid) == parent:
+            return name
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def which(kind_filter=None):
     """Map this machine's terminal IDs to their account and status."""
     out = {}
@@ -1267,16 +1336,22 @@ def which(kind_filter=None):
         kind = agent_kind(foreground)
         if reported == "gemini" and kind != reported:
             continue
+        if reported == "codex" and foreground and _is_shell(foreground):
+            continue  # The last OSC status can outlive the CLI that sent it.
         kind = kind or reported
         pid = foreground.get("pid")
         found = account_of(pid, kind) if pid else None
-        if found is None:
+        name = found[1] if found else None
+        if not managed and not foreground and reported == "codex" and info.get("address") == address:
+            name = _codex_launch_badge(info)
+        if not name:
             continue
-        name = found[1]
         reg = load_registry()
         out[address] = {"kind": kind, "account": name, "color": color_of(kind, name, reg),
                         "main": name == reg["main"].get(kind, "main"),
                         "state": (info.get("status") or {}).get("state")}
+        if not found:
+            out[address]["launchOnly"] = True
         if kind == "gemini":
             out[address]["folder"] = foreground.get("cwd")
     return out

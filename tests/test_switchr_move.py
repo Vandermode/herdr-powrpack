@@ -344,6 +344,106 @@ class MoveTests(unittest.TestCase):
         switchr.save_registry(reg)
 
 
+class ProtectedCodexBadgeTests(unittest.TestCase):
+    def setUp(self):
+        context = sandbox()
+        root = context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        reg = switchr.load_registry()
+        reg["accounts"] = [{"kind": "codex", "name": "second", "home": str(root / "second")},
+                           {"kind": "codex", "name": "pending", "pending": True}]
+        reg["colors"]["codex"]["second"] = "blue"
+        switchr.save_registry(reg)
+        self.proc = root / "proc"
+        for pid in (10, 20):
+            (self.proc / str(pid)).mkdir(parents=True)
+        self.stat(10, "bash", 1)
+        self.stat(20, "codex", 10)
+        self.info = {"address": "t1", "pid": 10, "state": "live", "name": "Codex · main",
+                     "status": {"app": "codex", "state": "working"}}
+        self.launch(["sh", "-c", 'exec "$HOME/.local/bin/herdr-switchr" "$@"',
+                     "herdr-switchr", "run", "codex", "second", "--", "--no-daemon"])
+        self.calls = []
+        def hc(args):
+            self.calls.append(args)
+            if args == ["ls"]:
+                return {"terminals": [{"address": "t1", "agent": "codex"},
+                                      {"address": "other/t1", "agent": "codex"}]}
+            self.assertEqual(args, ["get", "t1"])
+            return self.info
+
+        patches = [patch.object(switchr, "_proc_path", lambda pid, leaf: self.proc / str(pid) / leaf),
+                   patch.object(switchr, "_hc", hc), patch.object(switchr.desktop_session, "possible", return_value=False)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def stat(self, pid, comm, parent, tty=12, fg=20, state="S"):
+        (self.proc / str(pid) / "stat").write_text(
+            f"{pid} ({comm}) {state} {parent} {pid} 10 {tty} {fg} " + "0 " * 13 + "100")
+
+    def launch(self, args):
+        self.info["argv"] = ["sh", "-c", "wrapper", "sh", *args]
+        command = ["/bin/bash", "-lic", '"$@"; exec "$0" -li', "/bin/bash", *args, ""]
+        (self.proc / "10/cmdline").write_bytes(b"\0".join(map(os.fsencode, command)))
+
+    def test_explicit_launch_ignores_title_preserves_state_color_and_cannot_move(self):
+        self.assertEqual(switchr.which(), {"t1": {"kind": "codex", "account": "second", "main": False,
+                                                  "color": "blue", "launchOnly": True, "state": "working"}})
+        self.info["status"]["state"] = "idle"
+        self.assertFalse(switchr.move("t1", "main")["ok"])
+        self.assertFalse(any(call[0] == "send" for call in self.calls))
+        self.launch([str(Path.home() / ".local/share/herdr-powrpack-wsl/bin/switchr"), "run", "codex", "main"])
+        self.assertTrue(switchr.which("codex")["t1"]["main"])
+        self.assertEqual(switchr.which("claude"), {})
+
+    def test_reused_shell_and_mismatched_launch_have_no_badge(self):
+        self.info["argv"][-3] = "main"
+        self.assertEqual(switchr.which(), {})
+        self.info["argv"][-3] = "second"
+        (self.proc / "10/cmdline").write_bytes(b"/bin/bash\0-li\0")
+        self.assertEqual(switchr.which(), {})
+        (self.proc / "10/cmdline").unlink()
+        self.assertEqual(switchr.which(), {})
+
+    def test_unrelated_stale_or_exited_process_has_no_badge(self):
+        for comm, parent, tty, fg, state in [("node", 10, 12, 20, "S"), ("codex", 9, 12, 20, "S"),
+                                            ("codex", 10, 13, 20, "S"), ("codex", 10, 12, 10, "S"),
+                                            ("codex", 10, 12, 20, "Z")]:
+            self.stat(20, comm, parent, tty, fg, state)
+            self.assertEqual(switchr.which(), {})
+        self.stat(20, "codex", 10)
+        self.stat(10, "bash", 1, fg=10)
+        self.assertEqual(switchr.which(), {})
+
+    def test_pid_reuse_during_check(self):
+        parent, child = switchr._job(10), switchr._job(20)
+        replacement = (child[0], child[1] + 1, *child[2:])
+        with patch.object(switchr, "_job", side_effect=[parent, child, replacement]):
+            self.assertEqual(switchr.which(), {})
+
+    def test_no_fallback_for_other_launchers_or_ambiguous_accounts(self):
+        for args in (["other", "run", "codex", "main"], ["herdr-switchr", "run-default", "codex"],
+                     ["herdr-switchr", "run", "codex", "missing"], ["herdr-switchr", "run", "codex", "pending"],
+                     ["herdr-switchr", "run", "codex", "main", "--", "--extra"]):
+            self.launch(args)
+            self.assertEqual(switchr.which(), {})
+
+    def test_live_core_evidence_takes_priority(self):
+        (self.proc / "10/environ").write_bytes(b"HOME=/home/test\0")
+        with patch.object(switchr.desktop_session, "possible", return_value=True):
+            self.assertEqual(switchr.which(), {})
+        for fields in ({"state": "finished"}, {"status": {"app": "other"}}, {"address": "t2"},
+                       {"foreground": {"name": "bash", "pid": 10}}):
+            with patch.dict(self.info, fields):
+                self.assertEqual(switchr.which(), {})
+        self.info["foreground"] = {"name": "codex", "pid": 20}
+        with patch.object(switchr, "account_of", return_value=("codex", "main")):
+            row = switchr.which()["t1"]
+            self.assertTrue(row["main"])
+            self.assertNotIn("launchOnly", row)
+
+
 class WhichTests(unittest.TestCase):
     def test_remote_rollout_requires_matching_recorded_id(self):
         with tempfile.TemporaryDirectory() as tmp:
