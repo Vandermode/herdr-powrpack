@@ -63,11 +63,14 @@ def _label(value):
     return "".join(ch for ch in value if ch.isprintable()).strip()[:48]
 
 
-def _status(history, key, opened, owned):
+def _latest_turn(history, key):
     turn = history.execute(
         "SELECT status FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1",
         (key,)).fetchone()
-    status = turn[0] if turn else None
+    return turn[0] if turn else None
+
+
+def _status(status, opened, owned):
     if status in TURN_STATES:
         return TURN_STATES[status]
     if not opened:
@@ -80,15 +83,25 @@ def _status(history, key, opened, owned):
 def _children(state, history, root, owners, pid):
     rows = []
     seen = {root}
+    # Only a thread held by this CLI can be working. Rank those before LIMIT
+    # so an older active task cannot be buried by a long list of completions.
+    owned = {key: _latest_turn(history, key) for key, owner in owners.items()
+             if key != root and owner == pid}
+    running = [key for key, turn in owned.items() if turn == "inProgress"]
+    slots = ",".join("?" for _ in running) or "NULL"
+    columns = {col[1] for col in state.execute("PRAGMA table_info(threads)")}
+    recent = "COALESCE(t.updated_at_ms, t.created_at_ms)" if "updated_at_ms" in columns else "t.created_at_ms"
 
     def walk(parent, depth):
         if depth > 12 or len(rows) >= MAX_ROWS:
             return
-        children = state.execute("""
+        # Sort siblings at each level. A nested row must follow its own parent.
+        children = state.execute(f"""
             SELECT t.id, t.agent_path, t.agent_nickname, e.status
             FROM thread_spawn_edges e JOIN threads t ON t.id = e.child_thread_id
             WHERE e.parent_thread_id = ? AND t.archived = 0
-            ORDER BY t.created_at_ms, t.id LIMIT ?""", (parent, MAX_ROWS))
+            ORDER BY CASE WHEN e.status='open' AND t.id IN ({slots}) THEN 0 ELSE 1 END,
+                     {recent} DESC, t.created_at_ms DESC, t.id LIMIT ?""", (parent, *running, MAX_ROWS))
         for key, path, nickname, edge in children:
             if len(rows) >= MAX_ROWS:
                 break
@@ -97,9 +110,10 @@ def _children(state, history, root, owners, pid):
             seen.add(key)
             name = _label(path).rstrip("/").rsplit("/", 1)[-1]
             alias = _label(nickname)
+            turn = owned[key] if key in owned else _latest_turn(history, key)
             rows.append({"name": name or alias or "Subagent", "depth": depth,
                          "nickname": alias if name and alias != name else "",
-                         "status": _status(history, key, edge == "open", owners.get(key) == pid)})
+                         "status": _status(turn, edge == "open", key in owned)})
             walk(key, depth + 1)
 
     walk(root, 1)

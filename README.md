@@ -228,7 +228,9 @@ need to use **+** to start another account in a separate tab.
 **Subagents in the Agents list.** Click the chevron or the parent icon to
 expand or fold the list. Groups start folded. For Codex, `2/3` means two
 of three subagents are working. Expand to see names, nicknames and the latest
-turn status. To inspect a thread, use `/subagents` inside its Codex tab.
+turn status. Working subagents appear first. Within the working and remaining
+groups, the most recently updated thread comes first. Nested subagents stay
+under their parent. To inspect a thread, use `/subagents` inside its Codex tab.
 Herdr child terminals still open through their own rows.
 
 The helper on the machine running Codex reads Linux writer locks and

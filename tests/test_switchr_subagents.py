@@ -22,7 +22,7 @@ class TreeTests(unittest.TestCase):
         self.addCleanup(self.state.close)
         self.state.executescript("""
             CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT, agent_path TEXT,
-                agent_nickname TEXT, archived INTEGER, created_at_ms INTEGER);
+                agent_nickname TEXT, archived INTEGER, created_at_ms INTEGER, updated_at_ms INTEGER);
             CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT, status TEXT);
         """)
         self.history = sqlite3.connect(self.home / "thread_history_1.sqlite")
@@ -30,14 +30,15 @@ class TreeTests(unittest.TestCase):
         self.history.execute("CREATE TABLE thread_turns (thread_id TEXT, status TEXT, rollout_ordinal INTEGER)")
         self.root = self.thread()
 
-    def thread(self, parent=None, name="fab", state="inProgress", locked=True):
+    def thread(self, parent=None, name="fab", state="inProgress", locked=True, updated=None):
         key = str(uuid.uuid4())
         if locked:
             handle = (self.folder / (key + ".lock")).open("wb")
             self.addCleanup(handle.close)
             fcntl.flock(handle, fcntl.LOCK_EX)
-        self.state.execute("INSERT INTO threads VALUES (?,?,?,?,0,?)",
-                           (key, "subagent" if parent else "cli", "/root/" + name, "Ada", self.state.total_changes))
+        self.state.execute("INSERT INTO threads VALUES (?,?,?,?,0,?,?)",
+                           (key, "subagent" if parent else "cli", "/root/" + name, "Ada",
+                            self.state.total_changes, updated))
         if parent:
             self.state.execute("INSERT INTO thread_spawn_edges VALUES (?,?,'open')", (parent, key))
         self.history.execute("INSERT INTO thread_turns VALUES (?,?,1)", (key, state))
@@ -57,11 +58,49 @@ class TreeTests(unittest.TestCase):
         self.history.execute("INSERT INTO thread_turns VALUES (?,'interrupted',2)", (first,))
         data = self.read()[self.pid]
         self.assertEqual([(v["depth"], v["name"], v["status"]) for v in data["rows"]],
-                         [(1, "fab", "stopped"), (2, "nested", "done"), (1, "doe", "error"),
-                          (1, "apps", "unknown")])
+                         [(1, "apps", "unknown"), (1, "doe", "error"), (1, "fab", "stopped"),
+                          (2, "nested", "done")])
         self.assertNotIn(self.root, repr(data))
         self.assertNotIn(first, repr(data))
         self.assertEqual(trees.snapshot(self.home, {self.pid + 1}), {})
+
+    def test_working_first_then_latest_update_within_each_group(self):
+        a = self.thread(self.root, "older", updated=50)
+        b = self.thread(self.root, "newer", updated=30)
+        self.thread(self.root, "finished", state="completed", updated=90)
+        self.thread(self.root, "failed", state="failed", updated=60)
+        self.thread(self.root, "unverified", locked=False, updated=80)
+        with patch.object(trees, "_writers", return_value={self.root: self.pid, a: self.pid, b: self.pid}):
+            before = self.read()[self.pid]
+            self.assertEqual([r["name"] for r in before["rows"]],
+                             ["older", "newer", "finished", "unverified", "failed"])
+            self.state.execute("UPDATE threads SET updated_at_ms=100 WHERE id=?", (b,))
+            self.assertEqual([r["name"] for r in self.read()[self.pid]["rows"]][:2], ["newer", "older"])
+            self.history.execute("INSERT INTO thread_turns VALUES (?,'completed',2)", (b,))
+            after = self.read()[self.pid]
+            self.assertEqual(before["key"], after["key"])
+            self.assertEqual([(r["name"], r["status"]) for r in after["rows"][:3]],
+                             [("older", "working"), ("newer", "done"), ("finished", "done")])
+
+    def test_priority_before_limit_excludes_closed_turns(self):
+        active = self.thread(self.root, "active", updated=1)
+        closed = self.thread(self.root, "closed", updated=20)
+        self.state.execute("UPDATE thread_spawn_edges SET status='closed' WHERE child_thread_id=?", (closed,))
+        self.thread(self.root, "recent", state="completed", updated=30)
+        owners = {key: self.pid for key in [self.root, active, closed]}
+        with patch.object(trees, "_writers", return_value=owners), patch.object(trees, "MAX_ROWS", 2):
+            self.assertEqual([r["name"] for r in self.read()[self.pid]["rows"]], ["active", "recent"])
+
+    def test_sibling_order_keeps_subtrees_together_and_handles_timestamp_ties(self):
+        parent = self.thread(self.root, "parent", state="completed", updated=50)
+        self.thread(self.root, "sibling", state="completed", updated=50)
+        child = self.thread(parent, "working", updated=10)
+        self.thread(parent, "done", state="completed", updated=80)
+        with patch.object(trees, "_writers", return_value={self.root: self.pid, child: self.pid}):
+            rows = self.read()[self.pid]["rows"]
+            self.assertEqual([(r["name"], r["depth"]) for r in rows],
+                             [("sibling", 1), ("parent", 1), ("working", 2), ("done", 2)])
+            self.assertEqual(self.read()[self.pid]["rows"], rows)
 
     def test_multiple_parents_are_never_matched_by_name(self):
         active = self.thread(self.root, "fab")
