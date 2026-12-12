@@ -120,6 +120,27 @@ def _children(state, history, root, owners, pid):
     return rows
 
 
+def _roots(state, owners):
+    # A thread resumed in the CLI can retain its original client ("vscode").
+    # The writer lock identifies the running CLI. Use the thread's role to
+    # distinguish its conversation from subagents, reviews and side chats.
+    columns = {col[1] for col in state.execute("PRAGMA table_info(threads)")}
+    role = "t.source IN ('cli', 'vscode')"
+    if "thread_source" in columns:
+        role = f"(t.thread_source='user' OR (t.thread_source IS NULL AND {role}))"
+    if "attached_thread_parent_id" in columns:
+        role += " AND t.attached_thread_parent_id IS NULL"
+    query = f"""
+        SELECT 1 FROM threads t
+        WHERE t.id=? AND t.archived=0 AND t.agent_path IS NULL AND {role}
+          AND NOT EXISTS (SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id=t.id)"""
+    roots = {}
+    for key, pid in owners.items():
+        if state.execute(query, (key,)).fetchone():
+            roots.setdefault(pid, []).append(key)
+    return roots
+
+
 def snapshot(home, pids):
     """One batch per poll. Missing locks, ambiguous roots or schema changes hide the tree."""
     if not pids:
@@ -133,12 +154,7 @@ def snapshot(home, pids):
                 closing(_database(home / "thread_history_1.sqlite")) as history:
             state.execute("BEGIN")
             history.execute("BEGIN")
-            roots = {}
-            for key, pid in owners.items():
-                if state.execute("SELECT 1 FROM threads WHERE id=? AND source='cli' AND archived=0",
-                                 (key,)).fetchone():
-                    roots.setdefault(pid, []).append(key)
-            for pid, keys in roots.items():
+            for pid, keys in _roots(state, owners).items():
                 if len(keys) != 1:
                     continue
                 root = keys[0]

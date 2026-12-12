@@ -246,6 +246,8 @@ Codex subagents without separate Herdr terminals have no individual hc address.
 The helper on the machine running Codex reads Linux writer locks and
 the Codex state and turn indexes during the existing Switchr poll. It uses
 the foreground process and the thread spawn tree, never a folder or title.
+A conversation resumed in the CLI can retain its original desktop client
+label. It still appears under the CLI that holds its writer lock.
 It sends only a group key and display metadata to the desktop. A missing
 or ambiguous root hides the group. An unconfirmed active turn shows as
 **Unknown**. This integration requires a compatible Codex CLI metadata

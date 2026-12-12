@@ -37,7 +37,7 @@ class TreeTests(unittest.TestCase):
             self.addCleanup(handle.close)
             fcntl.flock(handle, fcntl.LOCK_EX)
         self.state.execute("INSERT INTO threads VALUES (?,?,?,?,0,?,?)",
-                           (key, "subagent" if parent else "cli", "/root/" + name, "Ada",
+                           (key, "subagent" if parent else "cli", "/root/" + name if parent else None, "Ada",
                             self.state.total_changes, updated))
         if parent:
             self.state.execute("INSERT INTO thread_spawn_edges VALUES (?,?,'open')", (parent, key))
@@ -119,10 +119,50 @@ class TreeTests(unittest.TestCase):
         with patch.object(trees, "_writers", side_effect=[{self.root: self.pid, agent: self.pid}, {}]):
             self.assertEqual(self.read(), {})
 
+    def test_resumed_desktop_root_has_four_active_and_four_completed_children(self):
+        owners = {self.root: self.pid}
+        for i in range(4):
+            self.thread(self.root, f"past-{i}", state="completed", locked=False)
+            owners[self.thread(self.root, f"current-{i}")] = self.pid
+        review = self.thread()
+        owners[review] = self.pid
+        self.state.execute("ALTER TABLE threads ADD COLUMN thread_source TEXT")
+        self.state.execute("ALTER TABLE threads ADD COLUMN attached_thread_parent_id TEXT")
+        self.state.execute("UPDATE threads SET source='vscode', thread_source='user' WHERE id=?", (self.root,))
+        self.state.execute("UPDATE threads SET thread_source='guardian_review' WHERE id=?", (review,))
+        with patch.object(trees, "_writers", return_value=owners):
+            rows = self.read()[self.pid]["rows"]
+            self.assertEqual([r["status"] for r in rows], ["working"] * 4 + ["done"] * 4)
+            self.state.execute("UPDATE threads SET attached_thread_parent_id=? WHERE id=?", (review, self.root))
+            self.assertEqual(self.read(), {})
+            self.state.execute("UPDATE threads SET attached_thread_parent_id=NULL, archived=1 WHERE id=?", (self.root,))
+            self.assertEqual(self.read(), {})
+
+    def test_legacy_resumed_root_still_requires_unique_ownership_and_no_spawn_parent(self):
+        child = self.thread(self.root)
+        other = self.thread()
+        self.state.execute("UPDATE threads SET source='vscode' WHERE id=?", (self.root,))
+        owners = {self.root: self.pid, child: self.pid}
+        with patch.object(trees, "_writers", return_value=owners):
+            self.assertEqual(self.read()[self.pid]["rows"][0]["status"], "working")
+            owners[other] = self.pid
+            self.assertEqual(self.read(), {})
+            del owners[other]
+            self.state.execute("INSERT INTO thread_spawn_edges VALUES (?,?,'open')", (other, self.root))
+            self.assertEqual(self.read(), {})
+
+    def test_subagent_without_its_root_lock_is_never_promoted(self):
+        child = self.thread(self.root)
+        nested = self.thread(child)
+        self.state.execute("ALTER TABLE threads ADD COLUMN thread_source TEXT")
+        self.state.execute("UPDATE threads SET thread_source='user', source='vscode' WHERE id=?", (child,))
+        with patch.object(trees, "_writers", return_value={child: self.pid, nested: self.pid}):
+            self.assertEqual(self.read(), {})
+
     def test_closed_cycle_and_historical_turns_do_not_count_as_running(self):
         child = self.thread(self.root, "one\nline")
         self.state.execute("UPDATE thread_spawn_edges SET status='closed'")
-        self.state.execute("INSERT INTO thread_spawn_edges VALUES (?,?,'open')", (child, self.root))
+        self.state.execute("INSERT INTO thread_spawn_edges VALUES (?,?,'open')", (child, child))
         with patch.object(trees, "_writers", return_value={self.root: self.pid, child: self.pid}):
             rows = self.read()[self.pid]["rows"]
         self.assertEqual(len(rows), 1)
