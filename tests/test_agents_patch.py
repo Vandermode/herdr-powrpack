@@ -31,6 +31,18 @@ class PatchTests(unittest.TestCase):
         once = agents_patch.patch(FIXTURE)
         self.assertEqual(agents_patch.patch(once), once)
 
+    def test_upgrades_existing_folder_badges_and_keeps_native_navigation(self):
+        old = agents_patch._badges(FIXTURE)
+        patched = agents_patch.patch(old)
+        self.assertEqual(patched.count("subagents.toggle(a)"), 2)
+        self.assertIn("if (!subagents.open(a)) return [r]", patched)
+        self.assertIn("subagents.children(a, this.tree(all, a.address))", patched)
+        self.assertIn("s.codex ? subagents.row(t, s, div, h_flex) : this.subRow(", patched)
+        self.assertEqual(patched.count(BADGE), 1)
+        self.assertEqual(patched.count(CLICK), old.count(CLICK))
+        with self.assertRaises(agents_patch.PatchError):
+            agents_patch.patch(old.replace("const withKids", "const newKids"))
+
     def test_upgrades_an_existing_badged_copy(self):
         legacy = FIXTURE.replace('const sub =', agents_patch.OLD_IMPORT + '\nconst sub =')
         legacy = legacy.replace(agents_patch.MACHINE, agents_patch.MACHINE + '\n        ' + BADGE)

@@ -37,3 +37,57 @@ export function switchrMenu(agent) {
 		props: { role: "account", address: agent.address },
 	});
 }
+
+const STATES = new Map([
+	["working", ["Working", "working"]], ["done", ["Completed", "done"]],
+	["stopped", ["Stopped", "muted"]], ["error", ["Failed", "blocked"]],
+	["closed", ["Closed", "dim"]], ["unknown", ["Unknown", "dim"]],
+]);
+
+// Use the native arrow, but keep disclosure separate from section folding and
+// terminal navigation. A new thread in the same pane starts folded again.
+export function switchrSubagents(view, agents, snapshot) {
+	const expanded = view.expandedSubagents ??= new Set();
+	const groups = new Map();
+	const present = new Set();
+	for (const a of agents) {
+		const source = snapshot?.[a.address];
+		const tree = a.app === "codex" && source?.kind === "codex" ? source.subagents : null;
+		const valid = typeof tree?.key === "string" && tree.key && Array.isArray(tree.rows);
+		const key = JSON.stringify([a.address, valid ? tree.key : null]);
+		present.add(key);
+		const children = valid ? tree.rows.slice(0, 128)
+			.filter(r => r && typeof r.name === "string" && STATES.has(r.status))
+			.map(r => ({ codex: true, t: r })) : [];
+		groups.set(a.address, { key, children });
+	}
+	for (const key of expanded) if (!present.has(key)) expanded.delete(key);
+	return {
+		children(a, native) { return native.concat(groups.get(a.address).children); },
+		open(a) { return expanded.has(groups.get(a.address).key); },
+		toggle(a) {
+			const key = groups.get(a.address).key;
+			if (expanded.has(key)) expanded.delete(key);
+			else expanded.add(key);
+		},
+		count(subs, states) {
+			if (!subs.some(s => s.codex)) return String(subs.length);
+			return states.filter(state => state === "working").length + "/" + subs.length;
+		},
+		// A Codex thread has no Herdr pane. Never pass it to terminal.peek or pane.focus.
+		row(t, s, div, h_flex) {
+			const r = s.t;
+			const [label, color] = STATES.get(r.status);
+			const indent = Math.min(5, Math.max(1, Number(r.depth) || 1));
+			return h_flex().h(26).pl(15 + 12 * indent).pr(10).items_center().gap(7).flex_none()
+				.child(div().w(9).h(13).mt(-9).flex_none().border_l(1.5).border_b(1.5)
+					.rounded_bl(5).border_color(t.input))
+				.child(div().size(6).rounded(3).flex_none().bg(t[color] ?? t.dim))
+				.child(h_flex().min_w(0).flex_1().items_center().gap(5)
+					.child(div().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(r.name))
+					.when(typeof r.nickname === "string" && !!r.nickname, el => el.child(
+						div().min_w(0).truncate().text_size(11).text_color(t.dim).child("· " + r.nickname))))
+				.child(div().flex_none().text_size(11).text_color(t[color] ?? t.dim).child(label));
+		},
+	};
+}

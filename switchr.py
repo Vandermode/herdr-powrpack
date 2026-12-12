@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import switchr_gemini as gemini
+import switchr_subagents
 import powr_session_switch as desktop_session
 from switchr_proxy import RelayProfile, start_relay
 from switchr_profile import AGY_MODEL, agy_home, agy_token_path, CODEX_ENDPOINTS, SwitchrError, profile_env, validate_profile
@@ -1292,7 +1293,7 @@ def _codex_launch_badge(info):
                 or cmd != [cmd[0], b"-lic", os.fsencode(script), cmd[0], *map(os.fsencode, argv[4:]), b""]):
             return None
         if _job(fg) == child and _job(pid) == parent:
-            return name
+            return name, fg, child
     except (OSError, ValueError, IndexError):
         pass
     return None
@@ -1301,6 +1302,7 @@ def _codex_launch_badge(info):
 def which(kind_filter=None):
     """Map this machine's terminal IDs to their account and status."""
     out = {}
+    codex_jobs = {}
     listing = _hc(["ls"])
     terminals = listing.get("terminals", []) if isinstance(listing, dict) else listing
     for item in terminals or []:
@@ -1343,7 +1345,15 @@ def which(kind_filter=None):
         found = account_of(pid, kind) if pid else None
         name = found[1] if found else None
         if not managed and not foreground and reported == "codex" and info.get("address") == address:
-            name = _codex_launch_badge(info)
+            launch = _codex_launch_badge(info)
+            if launch:
+                name, fg, child = launch
+                codex_jobs[address] = (fg, child)
+        elif found and kind == "codex" and not managed and info.get("address") == address:
+            with contextlib.suppress(OSError, ValueError, IndexError):
+                job = _job(pid)
+                if job[0] == "codex" and job[-1] == pid:
+                    codex_jobs[address] = (pid, job)
         if not name:
             continue
         reg = load_registry()
@@ -1354,6 +1364,11 @@ def which(kind_filter=None):
             out[address]["launchOnly"] = True
         if kind == "gemini":
             out[address]["folder"] = foreground.get("cwd")
+    trees = switchr_subagents.snapshot(main_home("codex"), {pid for pid, _ in codex_jobs.values()})
+    for address, (pid, job) in codex_jobs.items():
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            if pid in trees and _job(pid) == job:
+                out[address]["subagents"] = trees[pid]
     return out
 
 

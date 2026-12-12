@@ -4,7 +4,7 @@ import { test } from 'node:test';
 
 const file = new URL('../mods/switchr-agents-addon/switchr.js', import.meta.url);
 const source = (await readFile(file, 'utf8')).replace('from "herdr"', 'from "data:text/javascript,export let shared,openOverlay"');
-const { switchrFolderNames } = await import('data:text/javascript,' + encodeURIComponent(source));
+const { switchrFolderNames, switchrSubagents } = await import('data:text/javascript,' + encodeURIComponent(source));
 
 test('each row uses its own terminal folder, including across machines', () => {
 	const names = switchrFolderNames([
@@ -20,4 +20,42 @@ test('filesystem roots and UNC shares retain meaningful names', () => {
 	const paths = ['/', 'C:\\', '\\\\host\\share\\', '/tmp/literal\\backslash'];
 	const names = switchrFolderNames(paths.map((cwd, i) => ({address: 't' + i, cwd})));
 	assert.deepEqual([...names.values()], ['/', 'C:\\', 'share', 'literal\\backslash']);
+});
+
+test('subagents start folded, stay open through refresh and reset on replacement', () => {
+	const view = {};
+	const remote = { address: 'server/t1', app: 'codex' };
+	const local = { address: 't1', app: 'codex' };
+	const rows = [{ name: 'fab', status: 'working' }, { name: 'apps', status: 'done' }];
+	const data = { 'server/t1': { kind: 'codex', subagents: { key: 'one', rows } } };
+	const render = () => switchrSubagents(view, [remote, local], data);
+	let group = render();
+	assert.equal(group.open(remote), false);
+	assert.deepEqual(group.children(local, []), []);
+	const kids = group.children(remote, []);
+	assert.equal(group.count(kids, kids.map(k => k.t.status)), '1/2');
+	group.toggle(remote);
+	group = render();
+	assert.equal(group.open(remote), true);
+	assert.equal(group.open(local), false);
+	group.toggle(remote);
+	assert.equal(group.open(remote), false);
+	group.toggle(remote);
+	data['server/t1'].subagents.key = 'two';
+	assert.equal(render().open(remote), false);
+});
+
+test('native terminals stay navigable and foreign or invalid trees are ignored', () => {
+	const view = {};
+	const agent = { address: 't1', app: 'claude-code' };
+	const data = { t1: { kind: 'codex', subagents: { key: 'k', rows: [{ name: 'fab', status: 'working' }] } } };
+	const group = switchrSubagents(view, [agent], data);
+	const native = [{ t: { address: 't2', status: 'working' } }];
+	assert.deepEqual(group.children(agent, native), native);
+	assert.equal(group.count(native, ['working']), '1');
+	assert.equal(group.open(agent), false);
+	group.toggle(agent);
+	assert.equal(group.open(agent), true);
+	const replacement = switchrSubagents(view, [{...agent, app: 'codex'}], {});
+	assert.deepEqual(replacement.children(agent, []), []);
 });

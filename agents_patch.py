@@ -44,7 +44,7 @@ def _last_import_end(lines):
     return last
 
 
-def patch(source):
+def _badges(source):
     if IMPORT in source:
         return source
     snapshot = "const all = terminals();"
@@ -69,6 +69,38 @@ def patch(source):
     lines = out.split("\n")
     lines.insert(_last_import_end(lines) + 1, IMPORT)
     return "\n".join(lines)
+
+
+TREE_IMPORT = 'import { switchrSubagents } from "./switchr.js";'
+
+
+def patch(source):
+    source = _badges(source)
+    if TREE_IMPORT in source:
+        return source
+    # Only the presentation path gets metadata rows. Herdr's terminal tree
+    # still drives ordering, pinning, group priority and keyboard navigation.
+    changes = (
+        (IMPORT, TREE_IMPORT + "\n" + IMPORT),
+        ("const withKids = ", 'const subagents = switchrSubagents(this, list, shared("switchr.agents"));\n'
+                             "    const withKids = "),
+        ("const subs = collapsed ? [] : this.tree(all, a.address);",
+         "const subs = collapsed ? [] : subagents.children(a, this.tree(all, a.address));"),
+        ("if (this.folded.has(a.address)) return [r];", "if (!subagents.open(a)) return [r];"),
+        ("this.subRow(t, s, shown, byPriority)",
+         "s.codex ? subagents.row(t, s, div, h_flex) : this.subRow(t, s, shown, byPriority)"),
+        ("const open = !this.folded.has(a.address);", "const open = subagents.open(a);"),
+        ("open ? this.folded.add(a.address) : this.folded.delete(a.address);", "subagents.toggle(a);"),
+        ("this.folded.has(a.address) ? this.folded.delete(a.address) : this.folded.add(a.address);",
+         "subagents.toggle(a);"),
+        ('.when(!open, (el) => el.child(String(subs.length)))',
+         '.flex_none().tooltip(subs.some(s => s.codex) ? "Subagents · running / total" : "Subagents")'
+         '\n        .when(!open, (el) => el.child(subagents.count(subs, sts)))'),
+    )
+    for anchor, replacement in changes:
+        _once(source, anchor, "subagents: " + anchor[:32])
+        source = source.replace(anchor, replacement, 1)
+    return source
 
 
 POLL = 0.2

@@ -406,6 +406,23 @@ class ProtectedCodexBadgeTests(unittest.TestCase):
         (self.proc / "10/cmdline").unlink()
         self.assertEqual(switchr.which(), {})
 
+    def test_only_the_verified_foreground_gets_the_tree(self):
+        tree = {"key": "test", "rows": [{"name": "fab", "depth": 1, "status": "working"}]}
+        with patch.object(switchr.switchr_subagents, "snapshot", return_value={20: tree}) as snap:
+            row = switchr.which()["t1"]
+            self.assertEqual(row["subagents"], tree)
+            self.assertTrue(row["launchOnly"])
+            self.assertEqual(snap.call_args.args[1], {20})
+            self.info["foreground"] = {"name": "bash", "pid": 10}
+            self.assertEqual(switchr.which(), {})
+
+    def test_replaced_process_after_metadata_read_keeps_no_tree(self):
+        def race(*args):
+            self.stat(20, "bash", 10)
+            return {20: {"key": "gone", "rows": []}}
+        with patch.object(switchr.switchr_subagents, "snapshot", side_effect=race):
+            self.assertNotIn("subagents", switchr.which()["t1"])
+
     def test_unrelated_stale_or_exited_process_has_no_badge(self):
         for comm, parent, tty, fg, state in [("node", 10, 12, 20, "S"), ("codex", 9, 12, 20, "S"),
                                             ("codex", 10, 13, 20, "S"), ("codex", 10, 12, 10, "S"),

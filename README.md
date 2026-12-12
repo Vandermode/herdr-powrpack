@@ -225,6 +225,21 @@ startup while the original shell is waiting for that Codex process. This
 label alone cannot authorize a move. The account menu explains when you
 need to use **+** to start another account in a separate tab.
 
+**Subagents in the Agents list.** Click the chevron or the parent icon to
+expand or fold the list. Groups start folded. For Codex, `2/3` means two
+of three subagents are working. Expand to see names, nicknames and the latest
+turn status. To inspect a thread, use `/subagents` inside its Codex tab.
+Herdr child terminals still open through their own rows.
+
+The helper on the machine running Codex reads Linux writer locks and
+the Codex state and turn indexes during the existing Switchr poll. It uses
+the foreground process and the thread spawn tree, never a folder or title.
+It sends only a group key and display metadata to the desktop. A missing
+or ambiguous root hides the group. An unconfirmed active turn shows as
+**Unknown**. This integration requires a compatible Codex CLI metadata
+schema (tested with 0.177.1), including on remote Linux hosts accessed
+from a Mac or Windows. Update the remote helper as well as the desktop mod.
+
 Every extra Claude or Codex account shares instructions, memory, skills, settings and history
 with the main one; only the login is its own. So a moved agent keeps all of it.
 User-wide changes made inside an extra-account session (a new MCP server, a

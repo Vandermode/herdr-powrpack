@@ -1,0 +1,104 @@
+import fcntl
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+import uuid
+from unittest.mock import patch
+
+import switchr_subagents as trees
+
+
+class TreeTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.folder = self.home / "thread-writer-locks"
+        self.folder.mkdir()
+        self.pid = os.getpid()
+        self.state = sqlite3.connect(self.home / "state_5.sqlite")
+        self.addCleanup(self.state.close)
+        self.state.executescript("""
+            CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT, agent_path TEXT,
+                agent_nickname TEXT, archived INTEGER, created_at_ms INTEGER);
+            CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT, status TEXT);
+        """)
+        self.history = sqlite3.connect(self.home / "thread_history_1.sqlite")
+        self.addCleanup(self.history.close)
+        self.history.execute("CREATE TABLE thread_turns (thread_id TEXT, status TEXT, rollout_ordinal INTEGER)")
+        self.root = self.thread()
+
+    def thread(self, parent=None, name="fab", state="inProgress", locked=True):
+        key = str(uuid.uuid4())
+        if locked:
+            handle = (self.folder / (key + ".lock")).open("wb")
+            self.addCleanup(handle.close)
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        self.state.execute("INSERT INTO threads VALUES (?,?,?,?,0,?)",
+                           (key, "subagent" if parent else "cli", "/root/" + name, "Ada", self.state.total_changes))
+        if parent:
+            self.state.execute("INSERT INTO thread_spawn_edges VALUES (?,?,'open')", (parent, key))
+        self.history.execute("INSERT INTO thread_turns VALUES (?,?,1)", (key, state))
+        return key
+
+    def read(self):
+        self.state.commit()
+        self.history.commit()
+        return trees.snapshot(self.home, {self.pid})
+
+    @unittest.skipUnless(Path("/proc/locks").exists(), "Linux writer locks")
+    def test_real_writer_locks_and_latest_status(self):
+        first = self.thread(self.root)
+        self.thread(first, "nested", state="completed", locked=False)
+        self.thread(self.root, "doe", state="failed")
+        self.thread(self.root, "apps", locked=False)
+        self.history.execute("INSERT INTO thread_turns VALUES (?,'interrupted',2)", (first,))
+        data = self.read()[self.pid]
+        self.assertEqual([(v["depth"], v["name"], v["status"]) for v in data["rows"]],
+                         [(1, "fab", "stopped"), (2, "nested", "done"), (1, "doe", "error"),
+                          (1, "apps", "unknown")])
+        self.assertNotIn(self.root, repr(data))
+        self.assertNotIn(first, repr(data))
+        self.assertEqual(trees.snapshot(self.home, {self.pid + 1}), {})
+
+    def test_multiple_parents_are_never_matched_by_name(self):
+        active = self.thread(self.root, "fab")
+        other = self.thread()
+        foreign = self.thread(other, "fab")
+        self.thread(self.root, "stale")
+        owners = {self.root: self.pid, active: self.pid, other: 555, foreign: 555}
+        with patch.object(trees, "_writers", return_value=owners):
+            result = self.read()[self.pid]
+            self.assertEqual([v["status"] for v in result["rows"]], ["working", "unknown"])
+            owners[other] = self.pid
+            self.assertEqual(self.read(), {})
+
+    def test_swapped_writer_fails_closed(self):
+        agent = self.thread(self.root)
+        with patch.object(trees, "_writers", side_effect=[{self.root: self.pid, agent: self.pid}, {}]):
+            self.assertEqual(self.read(), {})
+
+    def test_closed_cycle_and_historical_turns_do_not_count_as_running(self):
+        child = self.thread(self.root, "one\nline")
+        self.state.execute("UPDATE thread_spawn_edges SET status='closed'")
+        self.state.execute("INSERT INTO thread_spawn_edges VALUES (?,?,'open')", (child, self.root))
+        with patch.object(trees, "_writers", return_value={self.root: self.pid, child: self.pid}):
+            rows = self.read()[self.pid]["rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["name"], rows[0]["status"]), ("oneline", "closed"))
+
+    def test_unsupported_schema_and_missing_files_do_not_break_badges(self):
+        self.thread(self.root)
+        with patch.object(trees, "_writers", return_value={self.root: self.pid}):
+            self.state.execute("DROP TABLE thread_spawn_edges")
+            self.assertEqual(self.read(), {})
+            self.assertEqual(trees.snapshot(self.home / "missing", {self.pid}), {})
+            self.assertFalse((self.home / "missing").exists())
+
+    def test_different_writer_and_orphan_are_not_added(self):
+        child = self.thread(self.root)
+        self.thread(str(uuid.uuid4()), "unrelated")
+        with patch.object(trees, "_writers", return_value={self.root: self.pid, child: self.pid + 1}):
+            self.assertEqual(self.read(), {})
