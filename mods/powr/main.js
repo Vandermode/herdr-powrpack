@@ -4,7 +4,7 @@ import { exec, agents, focused, spaces, theme, home, appHome, notify, run, props
 	closeOverlay, layout, openOverlay, readTextFile, writeTextFile } from "herdr";
 import { swapMod, savedSizes } from "./layout-swap.js";
 import { usageLine, withUsage, UNKNOWN, COLORS, paint } from "./switchr-accounts.js";
-import { switchrArgv, terminalRoute } from "./switchr-machine.js";
+import { agentCopyOptions, switchrArgv, terminalRoute } from "./switchr-machine.js";
 import { MobileRelay } from "./mobile-relay.js";
 
 // Powr: one button in the chrome and one panel. The panel switches the
@@ -1002,6 +1002,7 @@ export default class Powr extends View {
   initAccountMenu(cx) {
     this.address = props()?.address ?? null;
     this.route = terminalRoute(this.address);
+    this.copyOptions = agentCopyOptions(this.address);
     const known = shared(AGENTS);
     this.agent = known && typeof known === "object" ? known[this.address] ?? null : null;
     this.menuAccounts = null;
@@ -1069,8 +1070,32 @@ export default class Powr extends View {
     });
   }
 
+  copyAgentAddress(option, cx) {
+    const target = props();
+    const live = agents().find(a => a.address === this.address);
+    if (!live || (target?.app && live.app !== target.app) || (target?.pane && live.pane !== target.pane)) {
+      notify({ title: "Herdr", body: "This agent changed or exited. Reopen its menu.", level: "warning" });
+    } else {
+      cx.write_to_clipboard(option.value);
+      notify({ title: option.id === "id" ? "Agent ID copied" : "Full address copied",
+        body: option.value, level: "success" });
+    }
+    if (target?.overlay) closeOverlay(target.overlay);
+  }
+
   renderAccountMenu(t) {
     const menu = v_flex().id("switchr-menu").size_full().p(6).gap(1).bg(t.popover).text_size(13);
+    // Copying is independent of Switchr login, account discovery and move eligibility.
+    for (const option of this.copyOptions) {
+      menu.child(h_flex().id(`agent-copy-${option.id}`).h(29).flex_none().items_center()
+        .gap(10).px(6).rounded(6).cursor_pointer().hover(el => el.bg(t.hover))
+        .tooltip(`${option.hint} · hc send --if idle ${option.value} "…"`)
+        .on_click((_e, cx) => this.copyAgentAddress(option, cx))
+        .child(div().flex_none().text_color(t.foreground).child(option.label))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(11.5)
+          .text_color(t.accent).child(option.value)));
+    }
+    if (this.copyOptions.length) menu.child(div().h(1).my(4).flex_none().bg(t.border));
     const note = (text, colour = t.dim) => div().px(6).py(4).text_size(12).text_color(colour).child(text);
     const agent = this.agent;
     if (this.menuNote) return menu.child(note(this.menuNote, t.blocked));

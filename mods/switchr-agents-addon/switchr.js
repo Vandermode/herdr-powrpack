@@ -30,11 +30,11 @@ export function switchrColor(agent, t) {
 	return (slot && t[slot]) || t.accent;
 }
 
-// Right-click on an agent row: the account popup (drawn by the powr mod).
+// Bind the menu to the right-clicked row even when another pane has focus.
 export function switchrMenu(agent) {
 	openOverlay({
-		mod: "powr", kind: "popup", width: 240, height: 220,
-		props: { role: "account", address: agent.address },
+		mod: "powr", kind: "popup", width: 288, height: 300,
+		props: { role: "account", address: agent.address, app: agent.app, pane: agent.pane },
 	});
 }
 

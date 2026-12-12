@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { switchrArgv, terminalRoute } from "../mods/powr/switchr-machine.js";
+import { agentCopyOptions, switchrArgv, terminalRoute } from "../mods/powr/switchr-machine.js";
 
 test("the same terminal ID resolves separately on each machine", () => {
   assert.deepEqual(terminalRoute("t2"), {on: null, terminal: "t2"});
   assert.deepEqual(terminalRoute("build/t2"), {on: "build", terminal: "t2"});
   for (const bad of [null, "", "/t2", "a/b/t2", "build/"]) assert.equal(terminalRoute(bad), null);
+});
+
+test("copy actions distinguish the receiver's Core from a connected desktop", () => {
+  assert.deepEqual(agentCopyOptions("t4b").map(r => r.value), ["t4b"]);
+  assert.deepEqual(agentCopyOptions("build-2/t4b").map(r => r.value), ["t4b", "build-2/t4b"]);
+  assert.deepEqual(agentCopyOptions("10.0.0.1/t43").map(r => r.value), ["t43", "10.0.0.1/t43"]);
+  for (const bad of [null, "", "main", "t0", "folder/t1/more", "t1\n", "dev team/t2", "box/t3;whoami",
+    "/root/fab", "dev/label", "t1\nrm", "box\n/t2", "t1/"]) assert.deepEqual(agentCopyOptions(bad), []);
 });
 
 test("remote commands keep all user arguments separate from shell code", () => {

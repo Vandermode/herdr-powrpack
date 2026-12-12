@@ -7,6 +7,19 @@ export function terminalRoute(address) {
   return { on: parts.length === 2 ? parts[0] : null, terminal: parts[parts.length - 1] };
 }
 
+// The receiving Core knows its own terminal by the short ID. A Core on
+// the desktop reaches that same terminal through its configured machine.
+export function agentCopyOptions(address) {
+  const route = terminalRoute(address);
+  if (!route || !/^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/.test(route.terminal)) return [];
+  if (route.on && !/^[a-z0-9][a-z0-9._-]{0,31}$/.test(route.on)) return [];
+  const rows = [{ id: "id", label: "Copy Agent ID", value: route.terminal,
+    hint: route.on ? `Use on ${route.on}` : "Use on this machine" }];
+  if (route.on) rows.push({ id: "address", label: "Copy Full Address", value: address,
+    hint: "Use from the desktop Core" });
+  return rows;
+}
+
 export function switchrArgv(local, on, args) {
   return on ? ["sh", "-c", 'exec "$HOME/.local/bin/herdr-switchr" "$@"', "herdr-switchr", ...args]
     : [local, ...args];

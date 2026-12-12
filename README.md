@@ -233,6 +233,16 @@ groups, the most recently updated thread comes first. Nested subagents stay
 under their parent. To inspect a thread, use `/subagents` inside its Codex tab.
 Herdr child terminals still open through their own rows.
 
+**Send a message to another agent.** Right-click its row in **Agents**.
+Choose **Copy Agent ID** for a sender on the same machine, or **Copy Full
+Address** for a sender on the desktop Core connected to that remote.
+Both actions only copy text. You can ask the sending agent to run
+`hc send --if idle t7 "Please report your test results."` on the same
+machine, or use `box/t7` from the desktop if the remote is named `box`.
+Check the recipient with `hc get t7` before sending. The ID addresses
+a live terminal and can outlast a conversation or account change.
+Codex subagents without separate Herdr terminals have no individual hc address.
+
 The helper on the machine running Codex reads Linux writer locks and
 the Codex state and turn indexes during the existing Switchr poll. It uses
 the foreground process and the thread spawn tree, never a folder or title.
