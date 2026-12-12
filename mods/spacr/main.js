@@ -16,6 +16,7 @@ import { spaces, panes, focused, theme, run, shared, setShared, openOverlay, clo
 // The same six colours the rest of the app paints avatars with, so a project
 // does not change colour depending on which panel you are looking at.
 const HERDR_COLORS = "space.colors";
+const TAB_DRAG = "powr.tabDrag";
 const MARK = {
 	ansi1: "#d9649a",
 	ansi2: "#3fae6a",
@@ -686,6 +687,8 @@ export default class PowrSpaces extends View {
 		const top = !from && !folder;
 		const landing = !this.lifted && this.over && this.over.kind === "space" && this.over.id === space.id;
 		const lifted = this.pressed === space.id;
+		const drag = this.memo.tabDrag;
+		const receiving = drag?.until > Date.now() && drag.source !== space.id && this.pointed === space.id;
 		return h_flex()
 			.id(`powr-space-${space.id}`)
 			// Every row one line and one height, the way a sidebar is drawn:
@@ -700,6 +703,8 @@ export default class PowrSpaces extends View {
 			.when(lifted, (el) => el.text_color(t.dim))
 			// Where it would land, drawn on the row it would land on.
 			.when(landing, (el) => el.border_t_2().border_color(t.accent))
+			.when(receiving && space.machine === drag?.machine, (el) => el.border(1).border_color(t.accent))
+			.when(receiving && space.machine !== drag?.machine, (el) => el.opacity(0.45))
 			.hover((s) => s.bg(t.hover))
 			// Which row the pointer is on, so a project without a browser shows
 			// the switch for one only there.
@@ -714,7 +719,14 @@ export default class PowrSpaces extends View {
 				cx.notify();
 			})
 			.on_mouse_move((_event, cx) => this.hover("space", space.id, cx))
-			.on_mouse_up("left", (_event, cx) => this.drop(cx))
+			.on_mouse_up("left", (event, cx) => {
+				const tab = shared(TAB_DRAG);
+				if (!this.pressed && !this.lifted && tab?.until > Date.now()) {
+					setShared(TAB_DRAG, { ...tab, target: space.id, x: event.position.x, y: event.position.y });
+					return;
+				}
+				this.drop(cx);
+			})
 			.on_click((_event, cx) => {
 				// The press that ended a drag is not also a press on a row.
 				if (this.dropped) {
@@ -1116,7 +1128,7 @@ export default class PowrSpaces extends View {
 		// project each row belongs to is asked many times over in one pass,
 		// and each ask read every pane and every space again; within one
 		// render the answers cannot change, so they are worked out once.
-		this.memo = { spaces: spaces(), panes: panes(), cwd: new Map(), owner: new Map() };
+		this.memo = { spaces: spaces(), panes: panes(), cwd: new Map(), owner: new Map(), tabDrag: shared(TAB_DRAG) };
 		try {
 			return this.renderList(t);
 		} finally {

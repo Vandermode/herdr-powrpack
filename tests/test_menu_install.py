@@ -21,7 +21,12 @@ class MenuInstallTest(unittest.TestCase):
         for name in ("new-menu", "sheet-tabs"):
             (mods / name).mkdir(parents=True)
             (mods / name / "mod.json").write_text("{}")
-        (mods / "sheet-tabs/main.js").write_text('openOverlay({ mod: "new-menu" });')
+        (mods / "sheet-tabs/main.js").write_text('''openOverlay({ mod: "new-menu" });
+  init(_props, cx) {
+  render(cx) {
+    this.pressed = c.id;
+    openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } });
+    .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })''')
         (mods / "new-menu/main.js").write_text('agent => run("tab.new", { space: space?.id, argv: agent.run });\n'
                                                 '"Could not check installed agents";\n'
                                                 'const agent = /^[1-9]$/.test(e.key) ? installed[0] : null;\n'
@@ -57,3 +62,21 @@ class MenuInstallTest(unittest.TestCase):
             self.install(editing)
         self.assertEqual(json.loads(self.layout.read_text()), {"user_edit": True})
         self.assertNotIn("layout:personal", json.loads(self.keys.read_text()))
+
+    def test_move_addon_on_both_sheet_versions(self):
+        path = self.home / "mods/sheet-tabs/main.js"
+        for init in ("init(_props, cx)", "init()"):
+            path.write_text(path.read_text().replace("init(_props, cx)", init))
+            self.install()
+            strip = self.home / "mods/switchr-sheet-tabs"
+            self.assertIn("openTabMenu(space, c)", (strip / "main.js").read_text())
+            self.assertIn("sheetDrag.release", (strip / "main.js").read_text())
+            self.assertTrue((strip / "move-menu.js").is_file())
+            self.assertIn("doc.set", (strip / "move-worker.js").read_text())
+            self.assertNotIn("sheetDrag", path.read_text())
+
+    def test_incompatible_strip_fails_before_publish(self):
+        (self.home / "mods/sheet-tabs/main.js").write_text('openOverlay({ mod: "new-menu" });')
+        with self.assertRaisesRegex(ValueError, "expected one"):
+            self.install()
+        self.assertFalse((self.home / "mods/switchr-sheet-tabs").exists())

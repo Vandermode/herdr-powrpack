@@ -19,6 +19,37 @@ def replace_once(source, old, new):
     return source.replace(old, new, 1)
 
 
+def add_tab_moves(dest, source):
+    """Patch the personal sheet only. Preserve Herdr's selection and tab sorting."""
+    imports = ('import { props as moveProps } from "herdr";\n'
+               'import { MoveMenu, SheetDrag, openTabMenu } from "./move-menu.js";\n')
+    init = 'init(_props, cx) {' if 'init(_props, cx) {' in source else 'init() {'
+    source = replace_once(source, init, '''init(_props, cx) {
+    if (moveProps()?.moveTab) {
+      this.moveMenu = new MoveMenu(moveProps(), cx);
+      return;
+    }
+    this.sheetDrag = new SheetDrag();''')
+    source = replace_once(source, '  render(cx) {', '''  render(cx) {
+    if (this.moveMenu) return this.moveMenu.render(cx);''')
+    source = replace_once(source, 'this.pressed = c.id;', '''this.pressed = c.id;
+          this.sheetDrag.start(space, c, e);''')
+    source = replace_once(source, 'openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } })',
+                          'openTabMenu(space, c)')
+    source = replace_once(source, '.on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })',
+                          '''.on_window_mouse_move(e => {
+        if (e.pressed_button !== "left") this.pressed = null;
+        this.sheetDrag.track(e);
+      })
+      .on_window_mouse_up("left", (e, cx) => this.sheetDrag.release(e, cx))''')
+    shutil.copy2(ROOT / "mods/switchr-sheet-addon/move-menu.js", dest)
+    worker = (ROOT / "tab_move.py").read_text(encoding="utf-8")
+    # Herdr exec runs in WSL on Windows. Embed a constant script so it needs no
+    # host path translation or additional installation on SSH machines.
+    (dest / "move-worker.js").write_text("export default " + json.dumps(worker) + ";\n", encoding="utf-8")
+    return imports + source
+
+
 def write_changed(path, data):
     if path.exists() and path.read_bytes() == data:
         return
@@ -81,8 +112,10 @@ def connect(home, layout, herdr_app, local_switchr):
             dest = stage / ("switchr-" + name)
             shutil.copytree(mods / name, dest, ignore=shutil.ignore_patterns("*.d.ts", "jsconfig.json"))
             script = dest / "main.js"
-            script.write_text(replace_once(script.read_text(encoding="utf-8"), 'mod: "new-menu"',
-                                           f'mod: "{MENU}"'), encoding="utf-8")
+            source = replace_once(script.read_text(encoding="utf-8"), 'mod: "new-menu"', f'mod: "{MENU}"')
+            if name == "sheet-tabs":
+                source = add_tab_moves(dest, source)
+            script.write_text(source, encoding="utf-8")
         # Validate every generated mod before it becomes reachable from the layout.
         for generated in stage.iterdir():
             target = mods / generated.name
@@ -95,7 +128,7 @@ def connect(home, layout, herdr_app, local_switchr):
             target = mods / generated.name
             target.mkdir(exist_ok=True)
             write_changed(target / MARKER, b"switchr-menu\n")
-            for item in sorted(generated.rglob("*")):
+            for item in sorted(generated.rglob("*"), key=lambda path: (path.name == "main.js", path)):
                 if item.is_file() and item.suffix != ".ts" and item.name != "jsconfig.json":
                     out = target / item.relative_to(generated)
                     out.parent.mkdir(parents=True, exist_ok=True)

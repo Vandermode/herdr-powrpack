@@ -171,6 +171,23 @@ Settings: how strongly a folder's colour tints its background.
 
 Switching Spacr off puts Herdr's own list back.
 
+#### Move a tab to another space
+
+In the personal Sheet layout, right-click the tab and pick **Move to Space**
+then choose a destination or **New Space…**. With Spacr enabled you can also
+drag a tab onto a space in the sidebar. Moving the last tab asks before
+closing the empty source space. Duplicate names show their list positions.
+
+The entire tab moves on its own machine, including splits. It keeps its ID,
+name, running processes, folders and Switchr accounts. A new space inherits
+the source space's default folder. Moving into a shared space can make its
+agents available to devices with access to that space.
+
+The local Python 3 helper uses `hc connect` and the machine's versioned
+`herdr-app` document. A concurrent layout edit can reject the move. Check the
+current location and retry from the tab menu. No agent restart or remote
+plugin install is needed.
+
 ### Switchr
 
 Run each Claude Code, Codex or Gemini agent on the account you choose, side by side,
