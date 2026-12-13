@@ -233,15 +233,17 @@ groups, the most recently updated thread comes first. Nested subagents stay
 under their parent. To inspect a thread, use `/subagents` inside its Codex tab.
 Herdr child terminals still open through their own rows.
 
-**Send a message to another agent.** Right-click its row in **Agents**.
-Choose **Copy hc send** for another agent on the same machine. This copies
-`hc send --if idle t7 '<message>'`. For a sender on the connected desktop,
-choose **Copy hc send (desktop)** to include the remote name, as in
-`hc send --if idle box/t7 '<message>'`. Both actions only copy text.
-Paste the command into the sending agent and ask it to replace `<message>`
-with its update. The command only sends when the recipient is idle.
-Check the recipient with `hc get t7` before sending. The ID addresses
-a live terminal and can outlast a conversation or account change.
+**Read another agent's output.** Right-click its row in **Agents**.
+Choose **Copy hc read** if the reader runs on the same machine as the
+target (`hc read --lines 100 t7`). Choose **Copy hc read (desktop)** if the
+reader runs on the connected desktop (`hc read --lines 100 box/t7`).
+Paste the command into Claude Code or another agent and ask it to summarize
+the output. Clicking the menu only copies the command.
+
+The command requests the current screen and up to 100 lines of terminal
+history. A full-screen CLI may briefly scroll and restore its view, or
+return only the visible screen while busy. Use `--lines 0` for screen only.
+The terminal ID can outlast a conversation or account change.
 Codex subagents without separate Herdr terminals have no individual hc address.
 
 The helper on the machine running Codex reads Linux writer locks and

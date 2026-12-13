@@ -1070,14 +1070,14 @@ export default class Powr extends View {
     });
   }
 
-  copySendCommand(option, cx) {
+  copyReadCommand(option, cx) {
     const target = props();
     const live = agents().find(a => a.address === this.address);
     if (!live || (target?.app && live.app !== target.app) || (target?.pane && live.pane !== target.pane)) {
       notify({ title: "Herdr", body: "This agent changed or exited. Reopen its menu.", level: "warning" });
     } else {
       cx.write_to_clipboard(option.command);
-      notify({ title: "hc send command copied", body: option.command, level: "success" });
+      notify({ title: "hc read command copied", body: option.command, level: "success" });
     }
     if (target?.overlay) closeOverlay(target.overlay);
   }
@@ -1089,7 +1089,7 @@ export default class Powr extends View {
       menu.child(h_flex().id(`agent-copy-${option.id}`).h(29).flex_none().items_center()
         .gap(10).px(6).rounded(6).cursor_pointer().hover(el => el.bg(t.hover))
         .tooltip(`${option.hint} · ${option.command}`)
-        .on_click((_e, cx) => this.copySendCommand(option, cx))
+        .on_click((_e, cx) => this.copyReadCommand(option, cx))
         .child(div().flex_none().text_color(t.foreground).child(option.label))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(11.5)
           .text_color(t.accent).child(option.value)));

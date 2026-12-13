@@ -16,12 +16,12 @@ test("copy actions distinguish the receiver's Core from a connected desktop", ()
     "/root/fab", "dev/label", "t1\nrm", "box\n/t2", "t1/"]) assert.deepEqual(agentCopyOptions(bad), []);
 });
 
-test("hc send templates use the correct Core and leave the message to the sender", () => {
+test("hc read commands target the correct Core without sending input or requiring edits", () => {
   const [same, desktop] = agentCopyOptions("10.0.0.1/t59");
-  assert.equal(same.command, "hc send --if idle t59 '<message>'");
-  assert.equal(desktop.command, "hc send --if idle 10.0.0.1/t59 '<message>'");
-  assert.equal(same.label, "Copy hc send");
-  assert.equal(desktop.label, "Copy hc send (desktop)");
+  assert.equal(same.command, "hc read --lines 100 t59");
+  assert.equal(desktop.command, "hc read --lines 100 10.0.0.1/t59");
+  assert.equal(same.label, "Copy hc read");
+  assert.equal(desktop.label, "Copy hc read (desktop)");
   assert.deepEqual(agentCopyOptions("t59").map(r => r.command), [same.command]);
   for (const bad of ["host;echo/t59", "x$(id)/t59", "-x/t59", "lab/t59\n", "lab/t59 'text'"]) {
     assert.deepEqual(agentCopyOptions(bad), []);

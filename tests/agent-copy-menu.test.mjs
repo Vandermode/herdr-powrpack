@@ -46,13 +46,14 @@ test("copy uses the right-clicked row while checking, after an error and on laun
       panel.menuAccounts = [];
     }
     click("address");
-    assert.deepEqual(writes, ["hc send --if idle lab/t43 '<message>'"]);
+    assert.deepEqual(writes, ["hc read --lines 100 lab/t43"]);
+    assert.equal(notices[0].title, "hc read command copied");
     assert.equal(notices[0].body, writes[0]);
     assert.deepEqual(closed, ["menu"]);
   }
   const { click, writes } = popup();
   click("id");
-  assert.deepEqual(writes, ["hc send --if idle t43 '<message>'"]);
+  assert.deepEqual(writes, ["hc read --lines 100 t43"]);
 });
 
 test("closing or replacing the clicked agent leaves the clipboard alone", () => {
