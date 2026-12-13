@@ -39,19 +39,20 @@ function popup() {
 
 test("copy uses the right-clicked row while checking, after an error and on launch-only Codex", () => {
   for (const mode of ["loading", "unavailable", "launchOnly"]) {
-    const { panel, writes, closed, click } = popup();
+    const { panel, writes, notices, closed, click } = popup();
     if (mode === "unavailable") panel.menuNote = "Cannot list accounts";
     if (mode === "launchOnly") {
       panel.agent = { kind: "codex", account: "main", launchOnly: true };
       panel.menuAccounts = [];
     }
     click("address");
-    assert.deepEqual(writes, ["lab/t43"]);
+    assert.deepEqual(writes, ["hc send --if idle lab/t43 '<message>'"]);
+    assert.equal(notices[0].body, writes[0]);
     assert.deepEqual(closed, ["menu"]);
   }
   const { click, writes } = popup();
   click("id");
-  assert.deepEqual(writes, ["t43"]);
+  assert.deepEqual(writes, ["hc send --if idle t43 '<message>'"]);
 });
 
 test("closing or replacing the clicked agent leaves the clipboard alone", () => {

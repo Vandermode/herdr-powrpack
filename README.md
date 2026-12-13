@@ -234,11 +234,12 @@ under their parent. To inspect a thread, use `/subagents` inside its Codex tab.
 Herdr child terminals still open through their own rows.
 
 **Send a message to another agent.** Right-click its row in **Agents**.
-Choose **Copy Agent ID** for a sender on the same machine, or **Copy Full
-Address** for a sender on the desktop Core connected to that remote.
-Both actions only copy text. You can ask the sending agent to run
-`hc send --if idle t7 "Please report your test results."` on the same
-machine, or use `box/t7` from the desktop if the remote is named `box`.
+Choose **Copy hc send** for another agent on the same machine. This copies
+`hc send --if idle t7 '<message>'`. For a sender on the connected desktop,
+choose **Copy hc send (desktop)** to include the remote name, as in
+`hc send --if idle box/t7 '<message>'`. Both actions only copy text.
+Paste the command into the sending agent and ask it to replace `<message>`
+with its update. The command only sends when the recipient is idle.
 Check the recipient with `hc get t7` before sending. The ID addresses
 a live terminal and can outlast a conversation or account change.
 Codex subagents without separate Herdr terminals have no individual hc address.

@@ -13,10 +13,15 @@ export function agentCopyOptions(address) {
   const route = terminalRoute(address);
   if (!route || !/^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/.test(route.terminal)) return [];
   if (route.on && !/^[a-z0-9][a-z0-9._-]{0,31}$/.test(route.on)) return [];
-  const rows = [{ id: "id", label: "Copy Agent ID", value: route.terminal,
-    hint: route.on ? `Use on ${route.on}` : "Use on this machine" }];
-  if (route.on) rows.push({ id: "address", label: "Copy Full Address", value: address,
-    hint: "Use from the desktop Core" });
+  // Only validated Core addresses enter shell text. No titles, account names
+  // or trailing newline. The sender supplies the message before running it.
+  const row = (id, label, value, hint) => ({
+    id, label, value, hint, command: `hc send --if idle ${value} '<message>'`,
+  });
+  const rows = [row("id", "Copy hc send", route.terminal,
+    route.on ? `Use on ${route.on}` : "Use on this machine")];
+  if (route.on) rows.push(row("address", "Copy hc send (desktop)", address,
+    "Use from the connected desktop"));
   return rows;
 }
 
