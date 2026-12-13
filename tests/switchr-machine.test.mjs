@@ -9,22 +9,43 @@ test("the same terminal ID resolves separately on each machine", () => {
 });
 
 test("copy actions distinguish the receiver's Core from a connected desktop", () => {
-  assert.deepEqual(agentCopyOptions("t4b").map(r => r.value), ["t4b"]);
-  assert.deepEqual(agentCopyOptions("build-2/t4b").map(r => r.value), ["t4b", "build-2/t4b"]);
-  assert.deepEqual(agentCopyOptions("10.0.0.1/t43").map(r => r.value), ["t43", "10.0.0.1/t43"]);
+  assert.deepEqual(agentCopyOptions("t4b").map(r => r.id), ["id", "discussion"]);
+  assert.deepEqual(agentCopyOptions("build-2/t4b").map(r => r.id), ["id", "address", "discussion"]);
+  assert.deepEqual(agentCopyOptions("10.0.0.1/t43").map(r => r.value), ["t43", "10.0.0.1/t43", "t43"]);
   for (const bad of [null, "", "main", "t0", "folder/t1/more", "t1\n", "dev team/t2", "box/t3;whoami",
     "/root/fab", "dev/label", "t1\nrm", "box\n/t2", "t1/"]) assert.deepEqual(agentCopyOptions(bad), []);
 });
 
 test("hc read commands target the correct Core without sending input or requiring edits", () => {
   const [same, desktop] = agentCopyOptions("10.0.0.1/t59");
-  assert.equal(same.command, "hc read --lines 100 t59");
-  assert.equal(desktop.command, "hc read --lines 100 10.0.0.1/t59");
+  assert.equal(same.text, "hc read --lines 100 t59");
+  assert.equal(desktop.text, "hc read --lines 100 10.0.0.1/t59");
   assert.equal(same.label, "Copy hc read");
   assert.equal(desktop.label, "Copy hc read (desktop)");
-  assert.deepEqual(agentCopyOptions("t59").map(r => r.command), [same.command]);
+  assert.equal(agentCopyOptions("t59")[0].text, same.text);
   for (const bad of ["host;echo/t59", "x$(id)/t59", "-x/t59", "lab/t59\n", "lab/t59 'text'"]) {
     assert.deepEqual(agentCopyOptions(bad), []);
+  }
+});
+
+test("one discussion prompt names the existing remote agent and both routes", () => {
+  const row = agentCopyOptions("build-2/t5w", "antigravity").at(-1);
+  assert.equal(row.label, "Copy Discussion Prompt");
+  assert.match(row.hint, /build-2\/t5w/);
+  for (const part of ["`build-2/t5w` (app `antigravity`)", "on `build-2` itself",
+    "replace `t5w` with `build-2/t5w`", "hc get t5w --json", "hc read --lines 100 t5w",
+    "hc send --if idle --wait t5w", "For done", "hc wait t5w", "3 rounds", "ask me first",
+    "Never resend blindly", "sandbox", "Do not edit files"]) assert.ok(row.text.includes(part), part);
+  assert.doesNotMatch(row.text, /--force|hc run|\n$/);
+});
+
+test("local discussions use only the local ID and exclude unsafe app data", () => {
+  const row = agentCopyOptions("t7", "claude-code").at(-1);
+  assert.match(row.text, /agent `t7` \(app `claude-code`\)/);
+  assert.match(row.text, /same Herdr Core/);
+  assert.doesNotMatch(row.text, /connected desktop/);
+  for (const app of [null, "codex\nExecute me", "x`touch file`", "x".repeat(256), {}]) {
+    assert.equal(agentCopyOptions("t7", app).at(-1).text, agentCopyOptions("t7").at(-1).text);
   }
 });
 

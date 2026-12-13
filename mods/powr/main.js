@@ -1002,7 +1002,7 @@ export default class Powr extends View {
   initAccountMenu(cx) {
     this.address = props()?.address ?? null;
     this.route = terminalRoute(this.address);
-    this.copyOptions = agentCopyOptions(this.address);
+    this.copyOptions = agentCopyOptions(this.address, props()?.app);
     const known = shared(AGENTS);
     this.agent = known && typeof known === "object" ? known[this.address] ?? null : null;
     this.menuAccounts = null;
@@ -1070,26 +1070,30 @@ export default class Powr extends View {
     });
   }
 
-  copyReadCommand(option, cx) {
+  copyAgentText(option, cx) {
     const target = props();
     const live = agents().find(a => a.address === this.address);
     if (!live || (target?.app && live.app !== target.app) || (target?.pane && live.pane !== target.pane)) {
       notify({ title: "Herdr", body: "This agent changed or exited. Reopen its menu.", level: "warning" });
     } else {
-      cx.write_to_clipboard(option.command);
-      notify({ title: "hc read command copied", body: option.command, level: "success" });
+      cx.write_to_clipboard(option.text);
+      if (option.id === "discussion") {
+        notify({ title: "Discussion prompt copied", body: `Paste into another agent and add your topic for ${this.address}.`, level: "success" });
+      } else {
+        notify({ title: "hc read command copied", body: option.text, level: "success" });
+      }
     }
     if (target?.overlay) closeOverlay(target.overlay);
   }
 
   renderAccountMenu(t) {
-    const menu = v_flex().id("switchr-menu").size_full().p(6).gap(1).bg(t.popover).text_size(13);
+    const menu = v_flex().id("switchr-menu").size_full().overflow_y_scrollbar().p(6).gap(1).bg(t.popover).text_size(13);
     // Copying is independent of Switchr login, account discovery and move eligibility.
     for (const option of this.copyOptions) {
       menu.child(h_flex().id(`agent-copy-${option.id}`).h(29).flex_none().items_center()
         .gap(10).px(6).rounded(6).cursor_pointer().hover(el => el.bg(t.hover))
-        .tooltip(`${option.hint} · ${option.command}`)
-        .on_click((_e, cx) => this.copyReadCommand(option, cx))
+        .tooltip(option.hint)
+        .on_click((_e, cx) => this.copyAgentText(option, cx))
         .child(div().flex_none().text_color(t.foreground).child(option.label))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(11.5)
           .text_color(t.accent).child(option.value)));
@@ -1116,7 +1120,7 @@ export default class Powr extends View {
       const loggedIn = !account.pending && (agent.kind === "gemini" && !account.main
         ? account.usage?.state === "signed-in" : account.usage?.state !== "logged-out");
       const usable = !busy && !current && loggedIn && !this.moving;
-      menu.child(h_flex().id(`switchr-to-${account.name}`)
+      menu.child(h_flex().id(`switchr-to-${account.name}`).flex_none()
         .items_center().gap(8).px(6).py(4).rounded(6)
         .opacity(current || usable || (this.moving === account.name) ? 1 : 0.5)
         .when(usable, (el) => el.cursor_pointer()

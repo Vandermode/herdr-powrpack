@@ -246,6 +246,19 @@ return only the visible screen while busy. Use `--lines 0` for screen only.
 The terminal ID can outlast a conversation or account change.
 Codex subagents without separate Herdr terminals have no individual hc address.
 
+**Discuss a topic with an existing agent.** Right-click its row in **Agents**
+and choose **Copy Discussion Prompt**. Paste into a different agent, add
+your topic below the prompt, and submit. Copying alone sends nothing.
+The prompt includes the terminal address, the app identifier when available,
+and instructions for both routes when the target is remote. It asks the
+receiving agent to check the target before each question, discuss for up to
+three rounds, and summarize agreements, differences and a recommendation.
+It asks for permission if the sandbox blocks an `hc` command.
+
+The instructions guide the receiving agent. They cannot lock a terminal to
+a particular conversation. Copy a fresh prompt after changing sessions or
+accounts. Only discuss material you want to share with the other agent.
+
 The helper on the machine running Codex reads Linux writer locks and
 the Codex state and turn indexes during the existing Switchr poll. It uses
 the foreground process and the thread spawn tree, never a folder or title.

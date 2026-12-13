@@ -9,8 +9,8 @@ import { agentCopyOptions, terminalRoute } from "../mods/powr/switchr-machine.js
 const source = await readFile(new URL("../mods/powr/main.js", import.meta.url), "utf8");
 const view = source.replace(/^import [^;]+;/gm, "").replace("export default class Powr", "this.Powr = class Powr");
 
-function popup() {
-  const target = { role: "account", address: "lab/t43", app: "codex", pane: "right", overlay: "menu" };
+function popup(props = {}) {
+  const target = { role: "account", address: "lab/t43", app: "codex", pane: "right", overlay: "menu", ...props };
   const live = [{ address: "t43", app: "codex", pane: "left", focused: true }, { ...target }];
   const buttons = new Map(), writes = [], notices = [], closed = [];
   function el() {
@@ -56,12 +56,30 @@ test("copy uses the right-clicked row while checking, after an error and on laun
   assert.deepEqual(writes, ["hc read --lines 100 t43"]);
 });
 
+test("discussion copies only the selected agent's prompt even without account discovery", () => {
+  for (const address of ["lab/t43", "t5w"]) {
+    const { panel, writes, notices, closed, click } = popup({ address, app: "antigravity", title: "private draft" });
+    panel.menuNote = "Cannot list accounts";
+    click("discussion");
+    assert.deepEqual(writes, [agentCopyOptions(address, "antigravity").at(-1).text]);
+    assert.ok(writes[0].includes(address));
+    assert.match(writes[0], /antigravity/);
+    assert.doesNotMatch(writes[0], /private draft|codex/);
+    assert.equal(notices[0].title, "Discussion prompt copied");
+    assert.ok(notices[0].body.includes(address));
+    assert.doesNotMatch(notices[0].body, /hc send/);
+    assert.deepEqual(closed, ["menu"]);
+  }
+});
+
 test("closing or replacing the clicked agent leaves the clipboard alone", () => {
   for (const change of [rows => rows.pop(), rows => rows[1].app = "claude-code", rows => rows[1].pane = "new"]) {
-    const { live, writes, notices, click } = popup();
-    change(live);
-    click("id");
-    assert.deepEqual(writes, []);
-    assert.equal(notices[0].level, "warning");
+    for (const id of ["id", "address", "discussion"]) {
+      const { live, writes, notices, click } = popup();
+      change(live);
+      click(id);
+      assert.deepEqual(writes, []);
+      assert.equal(notices[0].level, "warning");
+    }
   }
 });
