@@ -31,6 +31,17 @@ class PatchTests(unittest.TestCase):
         once = agents_patch.patch(FIXTURE)
         self.assertEqual(agents_patch.patch(once), once)
 
+    def test_thread_titles_upgrade_existing_tree_and_keep_badge(self):
+        old = agents_patch._tree(agents_patch._badges(FIXTURE))
+        out = agents_patch.patch(old)
+        self.assertEqual(out, agents_patch.patch(FIXTURE))
+        self.assertEqual(out.count("switchrAgentTitle(a,"), 1)
+        self.assertIn("agentRows?.[a.address]", out)
+        self.assertIn("el.tooltip(more)", out)
+        self.assertEqual(out.count(BADGE), 1)
+        with self.assertRaises(agents_patch.PatchError):
+            agents_patch.patch(old.replace("const detail =", "const detail2 ="))
+
     def test_upgrades_existing_folder_badges_and_keeps_native_navigation(self):
         old = agents_patch._badges(FIXTURE)
         patched = agents_patch.patch(old)

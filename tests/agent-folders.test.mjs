@@ -4,7 +4,39 @@ import { test } from 'node:test';
 
 const file = new URL('../mods/switchr-agents-addon/switchr.js', import.meta.url);
 const source = (await readFile(file, 'utf8')).replace('from "herdr"', 'from "data:text/javascript,export let shared,openOverlay"');
-const { switchrFolderNames, switchrSubagents } = await import('data:text/javascript,' + encodeURIComponent(source));
+const { switchrAgentTitle, switchrFolderNames, switchrSubagents } = await import('data:text/javascript,' + encodeURIComponent(source));
+
+const live = (tab, agent) => tab.named ? tab.name : agent.title || tab.name;
+const codex = { app: 'codex', title: 'Audit launch flow', program: { name: 'Codex' } };
+const auto = { named: true, name: 'Codex · main' };
+const main = { kind: 'codex', account: 'main' };
+
+test('only matching automatic launch names give way to thread titles', () => {
+	assert.equal(switchrAgentTitle(codex, auto, false, main, live), codex.title);
+	assert.equal(switchrAgentTitle(codex, auto, false, { ...main, account: 'other' }, live), auto.name);
+	assert.equal(switchrAgentTitle(codex, auto, false, undefined, live), auto.name);
+	assert.equal(switchrAgentTitle(codex, { named: true, name: '42' }, false, main, live), '42');
+	assert.equal(switchrAgentTitle({ ...codex, pane_name: 'Review' }, auto, false, main, live), 'Review');
+	assert.equal(switchrAgentTitle(codex, { named: true, name: 'Shared' }, true, main, live), codex.title);
+	assert.equal(switchrAgentTitle(codex, auto, false, main, () => ''), 'Codex');
+	assert.equal(switchrAgentTitle({ app: 'pi' }, auto, false, main, live), null);
+	const claude = { app: 'claude-code', title: 'Fix tests', program: { name: 'Claude Code' } };
+	assert.equal(switchrAgentTitle(claude, { named: true, name: 'Claude · work' }, false,
+		{ kind: 'claude', account: 'work' }, live), 'Fix tests');
+});
+
+test('Antigravity uses only its own account metadata and retains manual names', () => {
+	const row = { kind: 'gemini', account: 'work', threadTitle: 'Compare models' };
+	const tab = { named: true, name: 'Gemini · work' };
+	for (const app of ['agy', 'antigravity', 'antigravity-cli']) {
+		assert.equal(switchrAgentTitle({ app }, tab, false, row, live), row.threadTitle);
+		assert.equal(switchrAgentTitle({ app }, { named: false, name: '3' }, false, row, live), row.threadTitle);
+		assert.equal(switchrAgentTitle({ app }, { named: true, name: 'Custom' }, false, row, live), 'Custom');
+		assert.equal(switchrAgentTitle({ app }, undefined, false, { ...row, kind: 'codex' }, live), 'Antigravity');
+		assert.equal(switchrAgentTitle({ app }, undefined, false, { ...row, threadTitle: 123 }, live), 'Antigravity');
+		assert.equal(switchrAgentTitle({ app, title: 'Live' }, tab, false, row, live), 'Live');
+	}
+});
 
 test('each row uses its own terminal folder, including across machines', () => {
 	const names = switchrFolderNames([

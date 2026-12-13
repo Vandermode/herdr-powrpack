@@ -13,6 +13,29 @@ export function switchrFolderNames(terminals) {
 	return names;
 }
 
+// Only a matching Switchr launch label may yield to a live thread title.
+// A split tab's name belongs to the whole tab, not to each agent in it.
+export function switchrAgentTitle(agent, tab, many, row, title) {
+	const kind = agent.app === "codex" ? "codex" : agent.app === "claude-code" ? "claude"
+		: ["antigravity", "antigravity-cli", "agy"].includes(agent.app) ? "gemini" : null;
+	if (!kind) return null;
+	if (agent.pane_name) return agent.pane_name;
+	const name = kind === "gemini" ? "Antigravity" : kind === "codex" ? "Codex" : "Claude";
+	const account = row?.kind === kind && typeof row.account === "string" && row.account;
+	const automatic = value => account && (value === `${name} · ${account}`
+		|| (kind === "gemini" && value === `Gemini · ${account}`));
+	const generic = value => value === name || value === agent.program?.name;
+	if (!many && tab?.named && tab.name && !generic(tab.name) && !automatic(tab.name)) return tab.name;
+
+	// Herdr strips status marks and rejects paths, program names and shell titles.
+	// Always use this agent, even when a different pane leads its tab.
+	const live = title({ name: "", named: false }, agent);
+	if (live && !generic(live) && !automatic(live)) return live;
+	if (kind === "gemini" && account && typeof row.threadTitle === "string" && row.threadTitle.trim())
+		return row.threadTitle.trim();
+	return name;
+}
+
 // The account an agent runs on, for the badge in the Agents list. Every agent
 // shows its account; none is treated as the usual one.
 export function switchrBadge(agent) {

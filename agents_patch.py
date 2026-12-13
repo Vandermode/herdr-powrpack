@@ -72,10 +72,32 @@ def _badges(source):
 
 
 TREE_IMPORT = 'import { switchrSubagents } from "./switchr.js";'
+TITLE_IMPORT = 'import { switchrAgentTitle } from "./switchr.js";'
 
 
 def patch(source):
-    source = _badges(source)
+    source = _tree(_badges(source))
+    if TITLE_IMPORT in source:
+        return source
+    detail = r"const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));"
+    _once(source, detail, "agent title detail")
+    source = source.replace(IMPORT, TITLE_IMPORT + "\n" + IMPORT, 1)
+    # Keep Herdr's numeric disambiguation for other programs. A manual name
+    # (even a number) or a real thread title is already a meaningful detail.
+    source = source.replace(detail, detail + """
+    const agentRows = shared("switchr.agents");
+    for (const a of list) {
+      const text = switchrAgentTitle(a, tabs.get(a.tab), tabCounts.get(a.tab) > 1, agentRows?.[a.address], title);
+      if (text !== null) detail.set(a.address, text);
+    }""", 1)
+    # Older layouts may not have a separate truncating label container.
+    box = ".child(h_flex().flex_1().min_w(0).gap(5).items_center()"
+    if source.count(box) == 1:
+        source = source.replace(box, box + '\n          .id(`agent-title-${a.address}`).when(Boolean(more), el => el.tooltip(more))')
+    return source
+
+
+def _tree(source):
     if TREE_IMPORT in source:
         return source
     # Only the presentation path gets metadata rows. Herdr's terminal tree

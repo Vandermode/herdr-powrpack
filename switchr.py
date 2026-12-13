@@ -18,6 +18,7 @@ import http.client
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1299,6 +1300,50 @@ def _codex_launch_badge(info):
     return None
 
 
+def _agy_lock(pid, directory):
+    """A presence file on disk can be stale. Only trust an open descriptor."""
+    locks = set()
+    for fd in _proc_path(pid, "fd").iterdir():
+        try:
+            path = Path(os.readlink(fd))
+        except FileNotFoundError:
+            continue  # unrelated descriptor closed while enumerating
+        if path.parent != directory:
+            continue
+        if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.lock", path.name):
+            return None
+        if not fd.samefile(path):
+            return None
+        locks.add(path.stem)
+    return next(iter(locks)) if len(locks) == 1 else None
+
+
+def _agy_title(pid, name):
+    """Look up only the title of the foreground CLI's current conversation."""
+    if type(pid) is not int or pid <= 1:
+        return None
+    try:
+        job = _job(pid)
+        profile = account("gemini", name)
+        if job[0] != "agy" or job[-1] != pid or not profile:
+            return None
+        root = (agy_home(profile.get("home")) / ".gemini/antigravity-cli").resolve()
+        key = _agy_lock(pid, root / "presence")
+        db = root / "conversation_summaries.db"
+        if not key or db.is_symlink() or not db.is_file() or db.stat().st_uid != os.getuid():
+            return None
+        with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as conn:
+            conn.execute("PRAGMA trusted_schema=OFF")
+            rows = conn.execute("SELECT substr(title,1,256) FROM conversation_summaries "
+                                "WHERE conversation_id=? AND typeof(title)='text' LIMIT 2", (key,)).fetchall()
+        if len(rows) != 1 or _agy_lock(pid, root / "presence") != key or _job(pid) != job:
+            return None
+        text = re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", rows[0][0])
+        return " ".join(text.split()) or None
+    except (OSError, ValueError, IndexError, RuntimeError, sqlite3.Error):
+        return None  # no procfs, retired process, locked database or different CLI schema
+
+
 def which(kind_filter=None):
     """Map this machine's terminal IDs to their account and status."""
     out = {}
@@ -1364,6 +1409,9 @@ def which(kind_filter=None):
             out[address]["launchOnly"] = True
         if kind == "gemini":
             out[address]["folder"] = foreground.get("cwd")
+            title = _agy_title(pid, name)
+            if title:
+                out[address]["threadTitle"] = title
     trees = switchr_subagents.snapshot(main_home("codex"), {pid for pid, _ in codex_jobs.values()})
     for address, (pid, job) in codex_jobs.items():
         with contextlib.suppress(OSError, ValueError, IndexError):

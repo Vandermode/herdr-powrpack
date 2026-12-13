@@ -218,6 +218,18 @@ right-press menu; switching it off puts Herdr's own list back.
   list, in the account's colour. Press the dot beside an account on the
   Switchr page to pick one of the terminal's six colours; the colours follow
   the theme.
+- **Thread titles.** Agents shows the working folder and the thread title.
+  Hover over the label to read a long title. A custom pane name or a custom
+  single-agent tab name takes priority. Switchr recognizes a launch label
+  such as `Codex · main` by matching the current account badge. Tab names
+  themselves stay unchanged. Without a title, the row uses the app name.
+
+Codex and Claude supply live terminal titles. For Switchr-launched Antigravity
+on Linux, the helper matches the foreground process's single open presence
+lock to the title in that profile's local conversation index. It skips
+ambiguous matches and never selects by folder or recency. Only the title
+is added to the account snapshot in Herdr's persisted shared mod state.
+Conversation text and previews are excluded.
 
 On Linux, some Codex versions hide foreground details from Herdr. For an
 explicit Switchr launch, the badge can still show the profile selected at
