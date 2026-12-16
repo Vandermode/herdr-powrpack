@@ -1,6 +1,7 @@
 import json
 import os
 import shlex
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -459,6 +460,83 @@ class ProtectedCodexBadgeTests(unittest.TestCase):
             row = switchr.which()["t1"]
             self.assertTrue(row["main"])
             self.assertNotIn("launchOnly", row)
+
+    def resume(self, *args):
+        self.info["argv"] = ["/bin/bash"]
+        words = ["/bin/codex", "resume", *(args or (SESSION,)), ""]
+        (self.proc / "20/cmdline").write_bytes(b"\0".join(map(os.fsencode, words)))
+
+    def test_plain_shell_resume_uses_verified_writer_not_tab_or_default(self):
+        self.resume()
+        tree = {"key": "opaque", "rows": [{"name": "child", "status": "working"}]}
+        with patch.object(switchr.switchr_subagents, "resumed", return_value={SESSION: (30, tree)}) as lookup, \
+                patch.object(switchr, "_daemon_profile", return_value="second"):
+            row = switchr.which("codex")["t1"]
+            lookup.assert_called_once_with(switchr.main_home("codex"), {SESSION})
+            self.assertEqual(row, {"kind": "codex", "account": "second", "main": False, "color": "blue",
+                                   "launchOnly": True, "state": "working", "subagents": tree})
+            self.assertNotIn(SESSION, repr(row))
+            self.info["status"]["state"] = "idle"
+            self.assertFalse(switchr.move("t1", "main")["ok"])
+            self.assertFalse(any(call[0] == "send" for call in self.calls))
+
+    def test_resume_requires_exact_target_and_current_foreground(self):
+        with patch.object(switchr.switchr_subagents, "resumed") as lookup:
+            for args in [("--last",), ("title",), (SESSION, "prompt"), ("--fork", SESSION)]:
+                self.resume(*args)
+                self.assertEqual(switchr.which(), {})
+            self.resume()
+            for change in [{"state": "finished"}, {"address": "other"}, {"argv": ["sh", "-c", "other"]},
+                           {"foreground": {"name": "bash", "pid": 10}}]:
+                with patch.dict(self.info, change):
+                    self.assertEqual(switchr.which(), {})
+            self.stat(20, "codex", 10, tty=13)
+            self.assertEqual(switchr.which(), {})
+            lookup.assert_not_called()
+
+    def test_no_resume_badge_for_missing_writer_unknown_profile_or_replaced_client(self):
+        self.resume()
+        with patch.object(switchr.switchr_subagents, "resumed", return_value={}) as lookup, \
+                patch.object(switchr, "_daemon_profile", return_value=None) as profile:
+            self.assertEqual(switchr.which(), {})
+            profile.assert_not_called()
+            lookup.return_value = {SESSION: (30, None)}
+            self.assertEqual(switchr.which(), {})
+            def changed(*args):
+                self.stat(20, "bash", 10)
+                return "second"
+            profile.side_effect = changed
+            self.assertEqual(switchr.which(), {})
+
+
+@unittest.skipUnless(Path("/proc/net/unix").exists(), "Linux listener and socket inodes")
+class DaemonProfileTests(unittest.TestCase):
+    def test_listener_must_belong_to_writer_and_one_active_profile(self):
+        pid = os.getpid()
+        with sandbox() as root, socket.socket(socket.AF_UNIX) as server, \
+                patch.object(switchr, "_job", return_value=("codex", 1, 1, 1, 1, 0, -1)):
+            other = switchr.data_dir() / "codex" / "second"
+            reg = switchr.load_registry()
+            entry = {"name": "second", "kind": "codex", "home": str(other)}
+            reg["accounts"].append(entry)
+            def link(home):
+                path = home / "app-server-control" / "app-server-control.sock"
+                path.parent.mkdir(parents=True)
+                path.symlink_to(root / "short.sock")
+                return path
+            link(other)
+            server.bind(str(root / "short.sock"))
+            self.assertIsNone(switchr._daemon_profile(pid, reg))
+            server.listen()
+            self.assertEqual(switchr._daemon_profile(pid, reg), "second")
+            self.assertIsNone(switchr._daemon_profile(99999999, reg))
+            with patch.dict(entry, pending=True):
+                self.assertIsNone(switchr._daemon_profile(pid, reg))
+            duplicate = link(switchr.main_home("codex"))
+            self.assertIsNone(switchr._daemon_profile(pid, reg))
+            duplicate.unlink()
+            server.close()
+            self.assertIsNone(switchr._daemon_profile(pid, reg))
 
 
 class WhichTests(unittest.TestCase):

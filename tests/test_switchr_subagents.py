@@ -181,3 +181,29 @@ class TreeTests(unittest.TestCase):
         self.thread(str(uuid.uuid4()), "unrelated")
         with patch.object(trees, "_writers", return_value={self.root: self.pid, child: self.pid + 1}):
             self.assertEqual(self.read(), {})
+
+    @unittest.skipUnless(Path("/proc/locks").exists(), "Linux writer locks")
+    def test_explicit_resume_keeps_roots_on_one_server_separate(self):
+        other = self.thread()
+        first = self.thread(self.root, "first")
+        self.thread(other, "second")
+        inactive = self.thread(locked=False)
+        archived = self.thread()
+        self.state.execute("UPDATE threads SET archived=1 WHERE id=?", (archived,))
+        self.state.commit()
+        self.history.commit()
+        found = trees.resumed(self.home, {self.root, other, first, inactive, archived})
+        self.assertEqual(set(found), {self.root, other})
+        self.assertEqual([r["name"] for r in found[self.root][1]["rows"]], ["first"])
+        self.assertEqual([r["name"] for r in found[other][1]["rows"]], ["second"])
+        self.assertNotEqual(found[self.root][1]["key"], found[other][1]["key"])
+
+    def test_resume_without_history_and_racing_writer(self):
+        self.state.commit()
+        self.history.close()
+        (self.home / "thread_history_1.sqlite").unlink()
+        owner = {self.root: self.pid}
+        with patch.object(trees, "_writers", return_value=owner):
+            self.assertEqual(trees.resumed(self.home, {self.root}), {self.root: (self.pid, None)})
+        with patch.object(trees, "_writers", side_effect=[owner, {self.root: self.pid + 1}]):
+            self.assertEqual(trees.resumed(self.home, {self.root}), {})

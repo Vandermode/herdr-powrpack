@@ -233,9 +233,16 @@ Conversation text and previews are excluded.
 
 On Linux, some Codex versions hide foreground details from Herdr. For an
 explicit Switchr launch, the badge can still show the profile selected at
-startup while the original shell is waiting for that Codex process. This
-label alone cannot authorize a move. The account menu explains when you
-need to use **+** to start another account in a separate tab.
+startup while the original shell is waiting for that Codex process.
+
+If you run `codex resume <thread-uuid>` in a plain Linux shell, the Codex
+app server may hold the thread's writer lock. Switchr checks the exact
+foreground command, the live lock and the server's listening control socket
+to identify a single account. This restores the badge, live title and
+available subagents even when several threads share one server. If the
+account is ambiguous, Switchr leaves the badge blank. A badge recovered by
+either method cannot authorize an account move. Use **+** to start another
+account in a separate tab.
 
 **Subagents in the Agents list.** Click the chevron or the parent icon to
 expand or fold the list. Groups start folded. For Codex, `2/3` means two

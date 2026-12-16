@@ -23,7 +23,7 @@ def _writers(home, pids):
             if len(parts) < 6 or parts[1:4] != ["FLOCK", "ADVISORY", "WRITE"]:
                 continue
             pid = int(parts[4])
-            if pid in pids:
+            if pid > 1 and (pids is None or pid in pids):
                 major, minor, inode = parts[5].split(":")
                 held[(int(major, 16), int(minor, 16), int(inode))] = pid
     owners = {}
@@ -141,6 +141,49 @@ def _roots(state, owners):
     return roots
 
 
+def _group(state, history, root, owners, pid):
+    rows = _children(state, history, root, owners, pid)
+    if rows:
+        token = hashlib.sha256(f"{pid}/{root}".encode()).hexdigest()[:20]
+        return {"key": token, "rows": rows}
+
+
+def resumed(home, keys):
+    """Resolve exact CLI resume targets to live root writers, never by title or folder.
+
+    One app server can write multiple independent user threads. Keep them separate.
+    The caller must verify which profile owns the server before displaying anything.
+    """
+    if not keys:
+        return {}
+    try:
+        owners = _writers(home, None)
+        wanted = {key: owners[key] for key in keys if key in owners}
+        if not wanted:
+            return {}
+        result = {}
+        with closing(_database(home / "state_5.sqlite")) as state:
+            state.execute("BEGIN")
+            for pid, roots in _roots(state, wanted).items():
+                for root in roots:
+                    result[root] = (pid, None)
+            if not result:
+                return {}
+            # A missing history index should hide only the child list.
+            try:
+                with closing(_database(home / "thread_history_1.sqlite")) as history:
+                    history.execute("BEGIN")
+                    for key, (pid, _) in result.items():
+                        result[key] = (pid, _group(state, history, key, owners, pid))
+            except (OSError, sqlite3.Error):
+                pass
+        # Unrelated conversations may be opening and closing during a poll.
+        held = _writers(home, {pid for pid, _ in result.values()})
+        return {key: value for key, value in result.items() if held.get(key) == value[0]}
+    except (OSError, ValueError, TypeError, sqlite3.Error):
+        return {}
+
+
 def snapshot(home, pids):
     """One batch per poll. Missing locks, ambiguous roots or schema changes hide the tree."""
     if not pids:
@@ -157,11 +200,9 @@ def snapshot(home, pids):
             for pid, keys in _roots(state, owners).items():
                 if len(keys) != 1:
                     continue
-                root = keys[0]
-                rows = _children(state, history, root, owners, pid)
-                if rows:
-                    token = hashlib.sha256(f"{pid}/{root}".encode()).hexdigest()[:20]
-                    result[pid] = {"key": token, "rows": rows}
+                group = _group(state, history, keys[0], owners, pid)
+                if group:
+                    result[pid] = group
         # A CLI can switch threads without changing PID. Discard a racing poll.
         return result if not result or _writers(home, pids) == owners else {}
     except (OSError, ValueError, TypeError, sqlite3.Error):

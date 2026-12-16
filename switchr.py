@@ -19,6 +19,7 @@ import re
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1300,6 +1301,120 @@ def _codex_launch_badge(info):
     return None
 
 
+def _resume_client(info):
+    """Only an exact, foreground 'codex resume UUID' in a live interactive shell."""
+    pid, argv = info.get("pid"), info.get("argv")
+    if (not isinstance(argv, list) or len(argv) != 1 or not isinstance(argv[0], str)
+            or _program(argv[0]) not in SHELLS
+            or type(pid) is not int or pid <= 1 or info.get("state") != "live"
+            or (info.get("status") or {}).get("app") != "codex" or info.get("foreground")):
+        return None
+    try:
+        parent = _job(pid)
+        shell, _, _, group, session, tty, fg = parent
+        if (shell != _program(argv[0]) or group != pid or session != pid or not tty or fg <= 1 or fg == pid
+                or _proc_path(pid, "stat").stat().st_uid != os.getuid()):
+            return None
+        child = _job(fg)
+        if (child[0] != "codex" or child[2:] != (pid, fg, session, tty, fg)
+                or _proc_path(fg, ".").stat().st_uid != os.getuid()):
+            return None
+        # No shell evaluation, environment lookup, prompt or transcript parsing.
+        with _proc_path(fg, "cmdline").open("rb") as handle:
+            raw = handle.read(4097)
+        argv = raw.split(b"\0")
+        if (len(raw) > 4096 or len(argv) != 4 or argv[-1] or os.path.basename(argv[0]) != b"codex"
+                or argv[1] != b"resume" or not switchr_subagents.THREAD.fullmatch(os.fsdecode(argv[2]))):
+            return None
+        if _job(fg) == child and _job(pid) == parent:
+            return os.fsdecode(argv[2]), parent, child
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _daemon_profile(pid, reg):
+    """Match the root writer's listening Unix socket to exactly one Codex home.
+
+    The lock directory and thread database are shared between accounts. Only
+    app-server-control belongs to the account. Never connect to the control socket.
+    """
+    if type(pid) is not int or pid <= 1:
+        return None
+    try:
+        job = _job(pid)
+        if job[0] != "codex" or _proc_path(pid, ".").stat().st_uid != os.getuid():
+            return None
+        main = reg["main"].get("codex", "main")
+        profiles = [(main, main_home("codex"), False)]
+        profiles.extend((a.get("name"), Path(a["home"]), a.get("pending"))
+                        for a in reg["accounts"] if a.get("kind") == "codex" and a.get("home"))
+        # Kernel table columns: Num RefCount Protocol Flags Type State Inode Path.
+        listeners = {}
+        with Path("/proc/net/unix").open(errors="replace") as table:
+            for line in table:
+                parts = line.split(maxsplit=7)
+                if len(parts) == 8 and parts[3:6] == ["00010000", "0001", "01"]:
+                    listeners.setdefault(parts[7].rstrip("\n"), set()).add(int(parts[6]))
+        descriptors = set()
+        for fd in _proc_path(pid, "fd").iterdir():
+            try:
+                target = fd.stat()
+                if stat.S_ISSOCK(target.st_mode):
+                    descriptors.add(target.st_ino)
+            except OSError:
+                continue
+        matches = []
+        for name, home, pending in profiles:
+            if home != main_home("codex") and home.parent != data_dir() / "codex":
+                return None
+            directory = home / "app-server-control"
+            sock = directory / "app-server-control.sock"
+            if not sock.is_socket():
+                continue
+            # Codex shortens long Unix socket names via a per-user symlink.
+            path = sock.resolve(strict=True)
+            candidates = listeners.get(str(path), set()) | listeners.get(str(sock), set())
+            if not candidates.intersection(descriptors):
+                continue
+            if (pending or not isinstance(name, str) or not NAME_RE.fullmatch(name)
+                    or home.is_symlink() or directory.is_symlink() or len(candidates) != 1
+                    or any(p.lstat().st_uid != os.getuid() for p in (home, directory, sock, path.parent, path))):
+                return None
+            if sum(alias == name for alias, _, _ in profiles) != 1:
+                return None
+            matches.append(name)
+        if len(matches) == 1 and _job(pid) == job:
+            return matches[0]
+    except (OSError, ValueError, TypeError, RuntimeError, IndexError, AttributeError, KeyError):
+        pass
+    return None
+
+
+def _resumed_rows(clients):
+    """Read-only rows. Never use these hints to authorize an account move."""
+    if not clients:
+        return {}
+    matches = switchr_subagents.resumed(main_home("codex"), {client[0] for _, client in clients.values()})
+    if not matches:
+        return {}
+    reg = load_registry()
+    profiles = {pid: _daemon_profile(pid, reg) for pid in {p for p, _ in matches.values()}}
+    result = {}
+    for address, (info, client) in clients.items():
+        pid, group = matches.get(client[0], (None, None))
+        name = profiles.get(pid)
+        if not name or _resume_client(info) != client:
+            continue
+        row = {"kind": "codex", "account": name, "color": color_of("codex", name, reg),
+               "main": name == reg["main"].get("codex", "main"), "launchOnly": True,
+               "state": (info.get("status") or {}).get("state")}
+        if group:
+            row["subagents"] = group
+        result[address] = row
+    return result
+
+
 def _agy_lock(pid, directory):
     """A presence file on disk can be stale. Only trust an open descriptor."""
     locks = set()
@@ -1348,6 +1463,7 @@ def which(kind_filter=None):
     """Map this machine's terminal IDs to their account and status."""
     out = {}
     codex_jobs = {}
+    resumed_clients = {}
     listing = _hc(["ls"])
     terminals = listing.get("terminals", []) if isinstance(listing, dict) else listing
     for item in terminals or []:
@@ -1394,6 +1510,10 @@ def which(kind_filter=None):
             if launch:
                 name, fg, child = launch
                 codex_jobs[address] = (fg, child)
+            else:
+                client = _resume_client(info)
+                if client:
+                    resumed_clients[address] = (info, client)
         elif found and kind == "codex" and not managed and info.get("address") == address:
             with contextlib.suppress(OSError, ValueError, IndexError):
                 job = _job(pid)
@@ -1417,6 +1537,7 @@ def which(kind_filter=None):
         with contextlib.suppress(OSError, ValueError, IndexError):
             if pid in trees and _job(pid) == job:
                 out[address]["subagents"] = trees[pid]
+    out.update(_resumed_rows(resumed_clients))
     return out
 
 
