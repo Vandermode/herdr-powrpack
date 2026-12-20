@@ -265,18 +265,22 @@ return only the visible screen while busy. Use `--lines 0` for screen only.
 The terminal ID can outlast a conversation or account change.
 Codex subagents without separate Herdr terminals have no individual hc address.
 
-**Discuss a topic with an existing agent.** Right-click its row in **Agents**
-and choose **Copy Discussion Prompt**. Paste into a different agent, add
-your topic below the prompt, and submit. Copying alone sends nothing.
-The prompt includes the terminal address, the app identifier when available,
-and instructions for both routes when the target is remote. It asks the
-receiving agent to check the target before each question, discuss for up to
-three rounds, and summarize agreements, differences and a recommendation.
-It asks for permission if the sandbox blocks an `hc` command.
+**Work with an existing agent.** Right-click the agent you want to involve
+in **Agents** and choose **Copy Collaboration Prompt**. Paste into the agent
+that will coordinate the work and add your request after `[My request]`.
+Copying alone sends nothing. Specify who should do each part in ordinary language.
 
-The instructions guide the receiving agent. They cannot lock a terminal to
-a particular conversation. Copy a fresh prompt after changing sessions or
-accounts. Only discuss material you want to share with the other agent.
+- “Ask the selected agent to review my draft and summarize the tradeoffs.”
+- “Have the selected agent write a new HTML report using my draft as reference.
+  Keep the original intact. Check that the new file opens and give me its path.”
+
+Discussion and review stay read-only, usually for up to three rounds.
+Each agent can edit files within its assigned scope. The coordinating agent
+checks the target and its input before sending, waits for the result and
+verifies it where possible. For a message-only request, it reports delivery
+without waiting for a reply.
+It gets the terminal address, the app identifier when available, and both
+routes for a remote target. Copy a fresh prompt after a session or account change.
 
 The helper on the machine running Codex reads Linux writer locks and
 the Codex state and turn indexes during the existing Switchr poll. It uses

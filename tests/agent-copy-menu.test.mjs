@@ -56,7 +56,7 @@ test("copy uses the right-clicked row while checking, after an error and on laun
   assert.deepEqual(writes, ["hc read --lines 100 t43"]);
 });
 
-test("discussion copies only the selected agent's prompt even without account discovery", () => {
+test("collaboration copies only the selected agent's prompt even without account discovery", () => {
   for (const address of ["lab/t43", "t5w"]) {
     const { panel, writes, notices, closed, click } = popup({ address, app: "antigravity", title: "private draft" });
     panel.menuNote = "Cannot list accounts";
@@ -65,11 +65,24 @@ test("discussion copies only the selected agent's prompt even without account di
     assert.ok(writes[0].includes(address));
     assert.match(writes[0], /antigravity/);
     assert.doesNotMatch(writes[0], /private draft|codex/);
-    assert.equal(notices[0].title, "Discussion prompt copied");
+    assert.equal(notices[0].title, "Collaboration prompt copied");
     assert.ok(notices[0].body.includes(address));
     assert.doesNotMatch(notices[0].body, /hc send/);
     assert.deepEqual(closed, ["menu"]);
   }
+});
+
+test("a launch-only agent can be delegated a task without authorizing an account move", () => {
+  const { panel, writes, notices, closed, click } = popup({ app: "codex" });
+  panel.agent = { kind: "codex", account: "second", launchOnly: true };
+  panel.menuAccounts = [];
+  click("discussion");
+  assert.equal(writes.length, 1);
+  assert.ok(writes[0].includes("`lab/t43` (app `codex`)"));
+  assert.ok(writes[0].endsWith("[My request] "));
+  assert.match(notices[0].body, /question or task/);
+  assert.deepEqual(closed, ["menu"]);
+  assert.equal(panel.agent.launchOnly, true);
 });
 
 test("closing or replacing the clicked agent leaves the clipboard alone", () => {

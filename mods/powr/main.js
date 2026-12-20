@@ -1078,7 +1078,7 @@ export default class Powr extends View {
     } else {
       cx.write_to_clipboard(option.text);
       if (option.id === "discussion") {
-        notify({ title: "Discussion prompt copied", body: `Paste into another agent and add your topic for ${this.address}.`, level: "success" });
+        notify({ title: "Collaboration prompt copied", body: `Paste into another agent and add your question or task for ${this.address}.`, level: "success" });
       } else {
         notify({ title: "hc read command copied", body: option.text, level: "success" });
       }

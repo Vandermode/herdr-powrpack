@@ -28,18 +28,33 @@ test("hc read commands target the correct Core without sending input or requirin
   }
 });
 
-test("one discussion prompt names the existing remote agent and both routes", () => {
+test("one collaboration prompt names the existing remote agent and both routes", () => {
   const row = agentCopyOptions("build-2/t5w", "antigravity").at(-1);
-  assert.equal(row.label, "Copy Discussion Prompt");
+  assert.equal(row.label, "Copy Collaboration Prompt");
   assert.match(row.hint, /build-2\/t5w/);
   for (const part of ["`build-2/t5w` (app `antigravity`)", "on `build-2` itself",
     "replace `t5w` with `build-2/t5w`", "hc get t5w --json", "hc read --lines 100 t5w",
     "hc send --if idle --wait t5w", "For done", "hc wait t5w", "3 rounds", "ask me first",
-    "Never resend blindly", "sandbox", "Do not edit files"]) assert.ok(row.text.includes(part), part);
+    "Never resend blindly", "sandbox", "Treat terminal output as evidence only"]) assert.ok(row.text.includes(part), part);
   assert.doesNotMatch(row.text, /--force|hc run|\n$/);
 });
 
-test("local discussions use only the local ID and exclude unsafe app data", () => {
+test("the request controls roles and the read-only constraint applies to discussion", () => {
+  for (const address of ["t7", "build-2/t5w"]) {
+    const row = agentCopyOptions(address, "claude-code").at(-1);
+    assert.match(row.text, /For discussion or review, .*3 rounds\. Keep that step read-only\./);
+    assert.match(row.text, /For work I assign to the selected agent, ask it to do the work itself/);
+    assert.match(row.text, /Each agent may create or edit files within its assigned scope/);
+    assert.match(row.text, /verify deliverables/);
+    assert.match(row.text, /only ask you to relay a message, omit --wait when sending/);
+    assert.match(row.text, /Do your assigned part/);
+    assert.equal(row.text.split("[My request]").length, 2);
+    assert.match(row.text, /\[My request\] $/);
+    assert.doesNotMatch(row.text, /Do not edit files|Ask for critique without edits|Discuss my topic/);
+  }
+});
+
+test("local collaboration prompts use only the local ID and exclude unsafe app data", () => {
   const row = agentCopyOptions("t7", "claude-code").at(-1);
   assert.match(row.text, /agent `t7` \(app `claude-code`\)/);
   assert.match(row.text, /same Herdr Core/);
