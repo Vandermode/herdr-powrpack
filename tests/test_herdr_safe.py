@@ -198,19 +198,20 @@ class StatusTest(unittest.TestCase):
 
     def test_parked_frontend_never_reports_a_spurious_completion(self):
         track = self.s.ClaudeTracker().reconcile
-        self.assertEqual(track(("working", True), 1, "idle", ["idle"], True), ["working"])
-        self.assertEqual(track(("working", True), 2, "working", ["idle", "working"], True), [])
-        self.assertEqual(track(("working", True), 3, "working", ["idle", "working:progress=61"], True),
+        self.assertEqual(track(("working", True), "idle", ["idle"], True), ["working"])
+        self.assertEqual(track(("working", True), "working", ["idle", "working"], True), [])
+        self.assertEqual(track(("working", True), "working", ["idle", "working:progress=61"], True),
                          ["working:progress=61"])
-        self.assertEqual(track((None, True), 4, "working", ["idle"], True), [])
-        self.assertEqual(track((None, False), 5, "working", ["done"], True), [])
-        self.assertEqual(track((None, True), 10, "working", [], True), ["clear"])
-        self.assertEqual(track(("blocked", True), 11, None, ["blocked:kind=permission"], True),
+        self.assertEqual(track((None, True), "working", ["idle"], True), [])
+        self.assertEqual(track((None, False), "working", ["done"], True), [])
+        for _ in range(60):
+            self.assertEqual(track((None, True), "working", [], True), [])
+        self.assertEqual(track(("blocked", True), "working", ["blocked:kind=permission"], True),
                          ["blocked:kind=permission"])
-        self.assertEqual(track(("working", True), 12, "blocked", [], True), ["working"])
-        self.assertEqual(track(("idle", True), 13, "working", [], True), ["idle"])
-        self.assertEqual(track(("working", False), 14, "idle", [], True), ["working"])
-        self.assertEqual(track(("idle", False), 15, "working", [], True), [])
+        self.assertEqual(track(("working", True), "blocked", [], True), ["working"])
+        self.assertEqual(track(("idle", True), "working", [], True), ["idle"])
+        self.assertEqual(track(("working", False), "idle", [], True), ["working"])
+        self.assertEqual(track(("idle", False), "working", [], True), [])
 
     def test_session_reader_ignores_links_and_malformed_data(self):
         with tempfile.TemporaryDirectory() as folder:

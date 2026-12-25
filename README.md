@@ -434,8 +434,9 @@ a unique exact match between the managed pane title and a live worker
 in that Claude profile and directory. It checks the executable, PID,
 start time, job ID and session ID before using the job's reported state.
 The title is a local matching hint. No terminal text is parsed or sent.
-If the match becomes ambiguous, the helper keeps the last state for
-up to five seconds and then clears it without reporting a completion.
+If the match becomes ambiguous, existing viewers keep the last confirmed
+state until the association recovers or Claude returns to the front end.
+New viewers wait for a verified state. A failed lookup never ends a turn.
 
 Run `~/.local/bin/herdr-status repair` once to follow older managed Claude
 sessions that have no pipe. This leaves existing relays alone. New launches

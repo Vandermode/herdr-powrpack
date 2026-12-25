@@ -231,7 +231,7 @@ def claude_status(proc, started):
 class ClaudeTracker:
     def __init__(self):
         self.parked = False
-        self.unknown_since = None
+        self.uncertain = False
         self.next_lookup = 0
 
     def update(self, proc, started, pane, now, state, events, native):
@@ -239,26 +239,23 @@ class ClaudeTracker:
         if self.parked and now < self.next_lookup:
             return []
         self.next_lookup = now + .75
-        return self.reconcile(claude_snapshot(proc, started, pane), now, state, events, native)
+        return self.reconcile(claude_snapshot(proc, started, pane), state, events, native)
 
-    def reconcile(self, snapshot, now, state, events, native):
+    def reconcile(self, snapshot, state, events, native):
         observed, parked = snapshot
         previous = self.parked
         if observed or parked:
             self.parked = parked
+        self.uncertain = self.parked and not observed
         if not self.parked:
-            self.unknown_since = None
             if observed and (not native or previous) and not events and observed != state:
                 return [observed]
             return events
 
-        # Do not turn a transient lookup failure into a completion. If the
-        # association stays ambiguous, drop the status rather than guess.
-        if not observed:
-            if self.unknown_since is None:
-                self.unknown_since = now
-            return ["clear"] if state and now - self.unknown_since >= 5 else []
-        self.unknown_since = None
+        # Core counts working -> clear as an ended turn, even after a long
+        # outage. Wait for positive evidence, including when titles collide.
+        if self.uncertain:
+            return []
         # Front-end frames may contain idle -> working in a single read.
         # Only forward the current job state and matching native details.
         for event in reversed(events):
@@ -379,6 +376,9 @@ def forward(pane, pid, kind, legacy, recipients):
             key = row["client"], row["birth"]
             updates = (retry.get(key, []) + events)[-16:]
             if not updates and key not in recipients and state:
+                if tracker and tracker.uncertain:
+                    # Do not replay a potentially stale state to a new viewer.
+                    continue
                 # A stale completion must not create another toast on attach.
                 updates = ["idle" if state == "done" else state]
             for i, change in enumerate(updates):
