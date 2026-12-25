@@ -89,6 +89,24 @@ class SafeTest(unittest.TestCase):
                 safe.attach(self.name, share=True)
             execute.assert_called_once_with(safe.TMUX, safe.tmux("attach-session", "-E", "-t", "=" + self.name))
 
+    def test_herdr_display_uses_own_size_and_only_known_color_flags(self):
+        with patch.dict(os.environ, COLORTERM="truecolor", TERM="screen"), \
+                patch.object(os, "get_terminal_size", return_value=os.terminal_size((105, 32))):
+            self.assertEqual(self.safe.display_options(), ["-e", "COLORTERM=truecolor", "-x", "105", "-y", "32"])
+            os.environ["COLORTERM"] = "unknown; bad"
+            self.assertEqual(self.safe.display_options(), ["-x", "105", "-y", "32"])
+            with patch.dict(sys.modules, {"curses": None}):
+                self.safe.configure_term()
+            self.assertEqual(os.environ["TERM"], "screen")
+
+    def test_status_bar_changes_only_in_the_new_session(self):
+        with patch.object(self.safe, "attach"), patch.object(subprocess, "check_output", return_value="$39\n"), \
+                patch.object(subprocess, "run") as run:
+            self.safe.start("claude", None)
+        self.assertEqual([c.args[0] for c in run.call_args_list], [
+            self.safe.tmux("set-option", "-t", "$39", "destroy-unattached", "off"),
+            self.safe.tmux("set-option", "-t", "$39", "status", "off")])
+
     def test_installer_refuses_unrelated_target_before_writing(self):
         with tempfile.TemporaryDirectory() as path:
             self.safe.BIN = Path(path)
@@ -135,6 +153,75 @@ class StatusTest(unittest.TestCase):
                 patch.object(self.s, "publish") as publish:
             self.s.clear([{"client":2, "pane":"%1"}])
             publish.assert_not_called()
+
+    def test_parked_job_requires_unique_pane_worker_and_validated_live_identity(self):
+        s = self.s
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            root = Path(folder)
+            sessions = root / "sessions"
+            sessions.mkdir()
+            job = root / "jobs/abcdef12/state.json"
+            job.parent.mkdir(parents=True)
+            parent = root / "42"
+            parent.mkdir()
+            (parent / "environ").write_bytes(b"CLAUDE_CONFIG_DIR=" + os.fsencode(root) + b"\0")
+            (parent / "exe").touch()
+            (sessions / "42.json").write_text(json.dumps(dict(pid=42, procStart="55", cwd="/project",
+                 kind="interactive", status="idle", parkedJobId="12345678")))
+            worker = dict(kind="bg", cwd="/project", jobId="abcdef12", sessionId="live", name="Task A",
+                          procStart="77", pid=81)
+            state = dict(cwd="/project", daemonShort="abcdef12", sessionId="live", name="Task A", state="working")
+            job.write_text(json.dumps(state))
+            pane = stack.enter_context(patch.object(s, "tmux_output", return_value=b"%1 42 1 Task A\n"))
+            stack.enter_context(patch.object(s, "process", return_value=(parent, "77", True)))
+            path = sessions / "81.json"
+            path.write_text(json.dumps(worker))
+            def sample():
+                return s.claude_snapshot(parent, "55", "%1")
+
+            self.assertEqual(sample(), ("working", True))
+            self.assertEqual(s.claude_snapshot(parent, "56", "%1"), (None, False))
+            for diff in [dict(procStart="78"), dict(pid=88), dict(unwatched=True), dict(jobId="../wrong"),
+                         dict(jobId="12345678"), dict(cwd="/other"), dict(sessionId="other")]:
+                path.write_text(json.dumps({**worker, **diff}))
+                self.assertEqual(sample(), (None, True), diff)
+            path.write_text(json.dumps(worker))
+            for lines in [b"%2 42 1 Task A\n", b"%1 41 1 Task A\n", b"%1 42 0 Task A\n",
+                          b"%1 42 1 Task B\n", b"%1 42 1 Task A\n%2 49 1 Task A\n"]:
+                pane.return_value = lines
+                self.assertEqual(sample(), (None, True))
+            pane.return_value = b"%1 42 1 Task A\n"
+            job.write_text(json.dumps({**state, "state": "done"}))
+            self.assertEqual(sample(), ("idle", True))
+            (sessions / "82.json").write_text(json.dumps({**worker, "pid": 82}))
+            self.assertEqual(sample(), (None, True))
+
+    def test_parked_frontend_never_reports_a_spurious_completion(self):
+        track = self.s.ClaudeTracker().reconcile
+        self.assertEqual(track(("working", True), 1, "idle", ["idle"], True), ["working"])
+        self.assertEqual(track(("working", True), 2, "working", ["idle", "working"], True), [])
+        self.assertEqual(track(("working", True), 3, "working", ["idle", "working:progress=61"], True),
+                         ["working:progress=61"])
+        self.assertEqual(track((None, True), 4, "working", ["idle"], True), [])
+        self.assertEqual(track((None, False), 5, "working", ["done"], True), [])
+        self.assertEqual(track((None, True), 10, "working", [], True), ["clear"])
+        self.assertEqual(track(("blocked", True), 11, None, ["blocked:kind=permission"], True),
+                         ["blocked:kind=permission"])
+        self.assertEqual(track(("working", True), 12, "blocked", [], True), ["working"])
+        self.assertEqual(track(("idle", True), 13, "working", [], True), ["idle"])
+        self.assertEqual(track(("working", False), 14, "idle", [], True), ["working"])
+        self.assertEqual(track(("idle", False), 15, "working", [], True), [])
+
+    def test_session_reader_ignores_links_and_malformed_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "one.json"
+            target.write_text('{"test": 1}')
+            link = Path(folder) / "two.json"
+            link.symlink_to(target)
+            self.assertEqual(self.s.record(link), {})
+            self.assertEqual(self.s.record(target, 2), {})
+            target.write_text("[0]")
+            self.assertEqual(self.s.record(target), {})
 
     def test_repair_includes_detached_continues_after_exit_and_preserves_existing_pipes(self):
         s = self.s

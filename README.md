@@ -412,6 +412,12 @@ changes global tmux options or systemd policy.
 Only new launches through this menu get protection. A host reboot or loss
 of the tmux server still ends these sessions.
 
+New persistent sessions start at the terminal's reported size and hide
+their own tmux status bar. They use `tmux-256color` when available and
+pass through a truecolor capability advertised by the launching terminal.
+These choices leave global tmux settings alone. Reattaching keeps the
+environment of the original CLI process.
+
 **Agents and notifications.** For a managed single-pane agent, the helper
 uses a per-pane tmux pipe to answer the OSC 7501 capability query and
 forward validated status, reason and progress to attached Herdr clients.
@@ -421,10 +427,20 @@ tmux sessions have no such pipe. If another program owns the pipe, it is
 left alone. Update both remote Switchr and the desktop Powr and Switchr
 Agents mods along with the helpers.
 
-Claude can also supply status from its PID-verified session record. Run
-`~/.local/bin/herdr-status repair` once to follow older managed Claude
-sessions without restarting them. Other pre-upgrade tabs need a new launch
-for native reporting. The **Connected** row indicates a live program without
+Claude can also supply status from its PID-verified session record.
+When Claude parks the interactive session to display a background job,
+the front end may report idle throughout that job. The helper looks for
+a unique exact match between the managed pane title and a live worker
+in that Claude profile and directory. It checks the executable, PID,
+start time, job ID and session ID before using the job's reported state.
+The title is a local matching hint. No terminal text is parsed or sent.
+If the match becomes ambiguous, the helper keeps the last state for
+up to five seconds and then clears it without reporting a completion.
+
+Run `~/.local/bin/herdr-status repair` once to follow older managed Claude
+sessions that have no pipe. This leaves existing relays alone. New launches
+use the installed version of the relay. Other pre-upgrade tabs need a new
+launch for native reporting. The **Connected** row indicates a live program without
 a reliable state, for example during some first-run prompts. Completion
 alerts require an attached Herdr client and a reported turn. Reattaching
 does not replay an old completion.

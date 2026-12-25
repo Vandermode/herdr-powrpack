@@ -96,6 +96,21 @@ def status_pipe(kind):
         print("Herdr status unavailable. The agent can still run.", file=sys.stderr)
 
 
+def configure_term():
+    if os.environ.get("TERM") not in ("screen", "tmux", "screen-256color"):
+        return
+    try:
+        import curses
+    except ImportError:
+        return
+    try:
+        curses.setupterm("tmux-256color", 1)
+        if curses.tigetnum("colors") >= 256:
+            os.environ["TERM"] = "tmux-256color"
+    except curses.error:
+        pass  # Keep the server's terminfo on minimal installations.
+
+
 def inside(directory, kind, account):
     # Recheck inside the new pane in case the server changed since discovery.
     check_group("self")
@@ -103,6 +118,7 @@ def inside(directory, kind, account):
     argv = command(kind, account)
     os.environ["PATH"] = f"{BIN}:/usr/local/bin:/usr/bin:/bin"
     os.environ["PWD"] = os.getcwd()
+    configure_term()
     for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "SWITCHR_AGY_PROFILE",
                 "HC_TERMINAL", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HC_SESSION", "HC_SCOPE"):
         os.environ.pop(key, None)
@@ -121,6 +137,21 @@ def attach(name, *, share=False):
     raise ValueError("That session has ended. Reopen Persistent sessions to refresh.")
 
 
+def display_options():
+    # A detached new-session otherwise starts at 80x24 with the environment
+    # of the long-lived tmux server. Only carry over display capabilities.
+    flags = []
+    if os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"):
+        flags.extend(["-e", "COLORTERM=truecolor"])
+    try:
+        cols, rows = os.get_terminal_size(0)
+        if cols and rows:
+            flags.extend(["-x", str(cols), "-y", str(rows)])
+    except OSError:
+        pass
+    return flags
+
+
 def start(kind, account):
     command(kind, account)
     cwd = Path.cwd()
@@ -133,10 +164,11 @@ def start(kind, account):
     if account:
         args.append(account)
     sid = subprocess.check_output(tmux("new-session", "-d", "-E", "-P", "-F", "#{session_id}",
-                                      "-s", name, *args), text=True, timeout=8).strip()
+                                      *display_options(), "-s", name, *args), text=True, timeout=8).strip()
     if not re.fullmatch(r"\$\d+", sid):
         raise ValueError("tmux did not return a session ID.")
     subprocess.run(tmux("set-option", "-t", sid, "destroy-unattached", "off"), check=True, timeout=5)
+    subprocess.run(tmux("set-option", "-t", sid, "status", "off"), check=True, timeout=5)
     attach(name)
 
 

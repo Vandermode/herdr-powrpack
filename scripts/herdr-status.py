@@ -61,12 +61,15 @@ def client(line):
                 pid=int(pid), started=started, kind=kind, alias=match[2])
 
 
-def clients():
+def tmux_output(*args):
     env = dict(os.environ)
     for key in ("TMUX", "TMUX_TMPDIR"):
         env.pop(key, None)
-    out = subprocess.run([TMUX, "-N", "list-clients", "-F", FORMAT], check=True, capture_output=True, env=env, timeout=3)
-    for line in out.stdout.decode(errors="replace").splitlines():
+    return subprocess.run([TMUX, "-N", *args], check=True, capture_output=True, env=env, timeout=3).stdout
+
+
+def clients():
+    for line in tmux_output("list-clients", "-F", FORMAT).decode(errors="replace").splitlines():
         with contextlib.suppress(OSError, ValueError, IndexError):
             row = client(line)
             if row:
@@ -137,22 +140,133 @@ def publish(row, state):
         os.close(fd)
 
 
-def claude_status(proc, started):
-    # Older Claude sessions missed their capability query. Never infer a
-    # completion from the screen or use a stale session record after PID reuse.
+def record(path, limit=65536):
+    """Only accept bounded, user-owned JSON files. Never block on a FIFO."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            st = os.fstat(fd)
+            if st.st_uid != os.getuid() or not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+                return {}
+            raw = stream.read(limit + 1)
+            data = json.loads(raw) if len(raw) <= limit else None
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def attached_job(root, proc, pane, parent):
+    # parkedJobId identifies the job LEFT BEHIND, not the one being viewed.
+    # The daemon gives the pane the attached worker's exact name. This is
+    # only a lookup hint, never an instruction, path, or source of status.
+    if not (pane and re.fullmatch(r"%\d+", pane) and parent.get("kind") == "interactive"
+            and parent.get("parkedJobId") and parent.get("cwd")):
+        return None
+    raw = tmux_output("list-panes", "-a", "-F", "#{pane_id} #{pane_pid} #{session_attached} #{pane_title}",
+                      "-f", "#{&&:#{==:#{pane_current_command},claude},#{m:herdr-*--claude--*,#{session_name}}}")
+    panes = [line.split(" ", 3) for line in raw.decode().splitlines()]
+    titles = [row[3] for row in panes if len(row) == 4 and row[:2] == [pane, proc.name] and row[2] != "0"]
+    if len(titles) != 1:
+        return None
+    title = titles[0]
+    if (not title or len(title) > 512 or not title.isprintable()
+            or sum(1 for row in panes if len(row) == 4 and row[3] == title) != 1):
+        return None
+    matches = []
+    for path in (root / "sessions").glob("*.json"):
+        if not re.fullmatch(r"[1-9]\d{0,9}", path.stem) or path.stem == proc.name:
+            continue
+        worker = record(path)
+        if (worker.get("kind") != "bg" or worker.get("name") != title
+                or worker.get("cwd") != parent["cwd"] or str(worker.get("pid")) != path.stem):
+            continue
+        try:
+            child, birth, _ = process(int(path.stem))
+            if birth != str(worker.get("procStart")) or not (child / "exe").samefile(proc / "exe"):
+                continue
+        except (OSError, ValueError, IndexError):
+            continue
+        matches.append(worker)
+        if len(matches) > 1:
+            return None
+    if not matches:
+        return None
+    worker = matches[0]
+    job = worker.get("jobId")
+    if (not isinstance(job, str) or not re.fullmatch("[a-z0-9]{8}", job)
+            or job == parent["parkedJobId"] or worker.get("unwatched") or not worker.get("sessionId")):
+        return None
+    data = record(root / "jobs" / job / "state.json", 1024 * 1024)
+    if (data.get("daemonShort") != job or data.get("sessionId") != worker["sessionId"]
+            or data.get("name") != title or data.get("cwd") != parent["cwd"]):
+        return None
+    return {"working": "working", "blocked": "blocked", "error": "error",
+            "done": "idle", "idle": "idle"}.get(data.get("state"))
+
+
+def claude_snapshot(proc, started, pane):
+    # The interactive process can stay idle for a whole attached background
+    # turn. Check even after an initial native OSC report from the front end.
     try:
         config = next((os.fsdecode(v[18:]) for v in (proc / "environ").read_bytes().split(b"\0")
                        if v.startswith(b"CLAUDE_CONFIG_DIR=")), str(Path.home() / ".claude"))
-        path = Path(config) / "sessions" / (proc.name + ".json")
-        if not path.is_absolute() or path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
-            return None
-        data = json.loads(path.read_bytes())
+        root = Path(config)
+        data = record(root / "sessions" / (proc.name + ".json")) if root.is_absolute() else {}
         if str(data.get("procStart")) != started or str(data.get("pid")) != proc.name:
-            return None
-        return {"idle": "idle", "working": "working", "busy": "working", "blocked": "blocked",
-                "waiting_for_input": "blocked", "error": "error"}.get(data.get("status"))
-    except (OSError, ValueError, TypeError, AttributeError):
-        return None
+            return None, False
+        state = {"idle": "idle", "working": "working", "busy": "working", "shell": "working",
+                 "blocked": "blocked", "waiting_for_input": "blocked", "error": "error"}.get(data.get("status"))
+        if pane and data.get("parkedJobId"):
+            # Missing or ambiguous metadata is not a return to the front end.
+            return attached_job(root, proc, pane, data), True
+        return state, False
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+        return None, False
+
+
+def claude_status(proc, started):
+    return claude_snapshot(proc, started, None)[0]
+
+
+class ClaudeTracker:
+    def __init__(self):
+        self.parked = False
+        self.unknown_since = None
+        self.next_lookup = 0
+
+    def update(self, proc, started, pane, now, state, events, native):
+        # Bound directory scans even if a busy front end emits a stream of OSCs.
+        if self.parked and now < self.next_lookup:
+            return []
+        self.next_lookup = now + .75
+        return self.reconcile(claude_snapshot(proc, started, pane), now, state, events, native)
+
+    def reconcile(self, snapshot, now, state, events, native):
+        observed, parked = snapshot
+        previous = self.parked
+        if observed or parked:
+            self.parked = parked
+        if not self.parked:
+            self.unknown_since = None
+            if observed and (not native or previous) and not events and observed != state:
+                return [observed]
+            return events
+
+        # Do not turn a transient lookup failure into a completion. If the
+        # association stays ambiguous, drop the status rather than guess.
+        if not observed:
+            if self.unknown_since is None:
+                self.unknown_since = now
+            return ["clear"] if state and now - self.unknown_since >= 5 else []
+        self.unknown_since = None
+        # Front-end frames may contain idle -> working in a single read.
+        # Only forward the current job state and matching native details.
+        for event in reversed(events):
+            if event.split(":")[0] == observed:
+                return [event] if event != state else []
+        if state and state.split(":")[0] == observed:
+            return []
+        return [observed]
 
 
 def clear(rows):
@@ -207,6 +321,7 @@ def forward(pane, pid, kind, legacy, recipients):
     buffer = b""
     state = None
     native = False
+    tracker = ClaudeTracker() if kind == "claude" else None
     next_check = 0
     deadline = time.monotonic() + 20
     pending = []
@@ -245,13 +360,11 @@ def forward(pane, pid, kind, legacy, recipients):
                 native = True
                 if change != (events[-1] if events else state):
                     events.append(change)
-        if not native and kind == "claude":
-            observed = claude_status(proc, started)
-            if observed and observed != state:
-                events.append(observed)
+        if tracker:
+            events = tracker.update(proc, started, pane, now, state, events, native)
         if not events and now < next_check:
             continue
-        next_check = now + (1 if kind == "claude" and not native else 2)
+        next_check = now + (1 if kind == "claude" else 2)
         if not events and not state and not retry:
             continue
         try:
