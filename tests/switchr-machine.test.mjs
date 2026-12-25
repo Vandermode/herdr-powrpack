@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentCopyOptions, switchrArgv, terminalRoute } from "../mods/powr/switchr-machine.js";
+import { agentCopyOptions, protectedAccount, switchrArgv, terminalRoute } from "../mods/powr/switchr-machine.js";
+
+test("another persistent account starts independently without interacting with the running CLI", () => {
+  for (const kind of ["codex", "claude", "gemini"]) {
+    assert.deepEqual(protectedAccount(kind, "secondary").slice(3), ["herdr-safe", "new", kind, "secondary"]);
+    assert.equal(protectedAccount(kind, "main;bad"), null);
+  }
+  assert.equal(protectedAccount("shell", "main"), null);
+});
 
 test("the same terminal ID resolves separately on each machine", () => {
   assert.deepEqual(terminalRoute("t2"), {on: null, terminal: "t2"});

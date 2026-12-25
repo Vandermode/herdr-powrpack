@@ -31,6 +31,15 @@ class SafeTest(unittest.TestCase):
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "")):
             with self.assertRaisesRegex(ValueError, "SSH"):
                 safe.check_server()
+
+    def test_protected_account_aliases_are_not_shell_code(self):
+        for kind in ("claude", "gemini"):
+            self.assertEqual(self.safe.command(kind, "second")[1:], ["run", kind, "second"])
+            with self.assertRaises(ValueError):
+                self.safe.command(kind, "--settings")
+
+    def test_unsafe_cgroup_and_exit_option(self):
+        safe = self.safe
         with patch.object(Path, "read_text", return_value="0::/user.slice/user-42.slice/user@42.service/app.slice/hc-hold-123.service"):
             with self.assertRaisesRegex(ValueError, "independent"):
                 safe.check_group("self")
@@ -87,6 +96,99 @@ class SafeTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.safe.install()
             self.assertFalse((Path(path) / "herdr-watch").exists())
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux helpers")
+class StatusTest(unittest.TestCase):
+    def setUp(self):
+        self.s = script("status")
+
+    def test_split_frames_nested_fields_and_no_untrusted_output(self):
+        raw = (b"shell text\033]7501;?\033\\"
+               b"\033]7501;app=codex:state=working:progress=63:msg=secret\a"
+               b"\033]7501;state=done:id=child\a"
+               b"\033]7501;state=done:app=claude-code\a"
+               b"\033]7501;state=error:state=done\a"
+               b"\033]7501;state=idle\033]52;c;bad\a"
+               b"\033]7501;state=blocked:kind=permission:progress=400\033\\"
+               b"\033]7501;state=clear\a")
+        for i in range(len(raw) + 1):
+            part, a = self.s.reports(b"", raw[:i], "codex")
+            _, b = self.s.reports(part, raw[i:], "codex")
+            self.assertEqual(a + b, ["?", "working:progress=63", "blocked:kind=permission", "clear"])
+        self.assertEqual(self.s.reports(b"", b"\033]7501;state=idle:app=agy\a", "antigravity")[1], ["idle"])
+        self.assertFalse(self.s.publish({}, "done\033]52;c;bad"))
+        self.assertLess(len(self.s.reports(b"", b"\033]7501;" + b"x" * 9000, "codex")[0]), 8192)
+
+    def test_legacy_checks_process_lifetime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp) / "42"
+            proc.mkdir()
+            (proc / "environ").write_bytes(b"CLAUDE_CONFIG_DIR=" + os.fsencode(tmp) + b"\0")
+            (Path(tmp) / "sessions").mkdir()
+            (Path(tmp) / "sessions/42.json").write_text('{"pid":42,"procStart":"55","status":"busy"}')
+            self.assertIsNone(self.s.claude_status(proc, "56"))
+            self.assertEqual(self.s.claude_status(proc, "55"), "working")
+
+    def test_no_clear_after_client_switch(self):
+        with patch.object(self.s, "clients", return_value=[{"client":2, "pane":"%3"}]), \
+                patch.object(self.s, "publish") as publish:
+            self.s.clear([{"client":2, "pane":"%1"}])
+            publish.assert_not_called()
+
+    def test_repair_includes_detached_continues_after_exit_and_preserves_existing_pipes(self):
+        s = self.s
+        listing = b"herdr-foo--claude--123456abcdef %1 10 0 1 1\nherdr-bar--claude--123456abcdef %2 11 1 1 1\nherdr-xyz--claude--123456abcdef %3 12 0 1 1\n"
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(s, "__file__", "/tmp/test-path/herdr-status"), \
+                patch.object(s, "process", side_effect=[FileNotFoundError(), (Path(folder), "32", True)]) as proc, \
+                patch.object(s, "claude_status", return_value="idle"), \
+                patch.object(subprocess, "check_output", return_value=listing), \
+                patch.object(subprocess, "run") as launch:
+            (Path(folder) / "comm").write_text("claude")
+            s.repair()
+            self.assertEqual([c.args[0] for c in proc.call_args_list], [10, 12])
+            self.assertIn("follow 3 12 claude", launch.call_args.args[0][-1])
+
+    def test_transient_client_timeout_retries_turn(self):
+        s = self.s
+        owner = {"client":2, "birth":"5", "pid":1, "started":"3", "pane":"%1", "kind":"codex"}
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(s, "process", return_value=(Path(folder), "3", True)), \
+                patch.object(s, "clients", side_effect=[subprocess.TimeoutExpired("tmux", 3), [owner]]), \
+                patch.object(s, "publish", return_value=True) as publish, \
+                patch.object(s.time, "monotonic", side_effect=[0, 1, 1, 2, 2, 3]), \
+                patch.object(s.select, "select", side_effect=[([0], [], []), ([], [], []), ([0], [], [])]), \
+                patch.object(s.os, "read", side_effect=[b"\033]7501;state=working\a\033]7501;state=idle\a", b""]):
+            (Path(folder) / "comm").write_text("codex")
+            s.forward("%1", 1, "codex", False, {})
+            self.assertEqual([c.args[1] for c in publish.call_args_list], ["working", "idle"])
+
+    def test_backpressure_retries_completion_and_clear_for_the_same_client(self):
+        s = self.s
+        row = {"client":2, "birth":"5", "pid":1, "started":"3", "pane":"%1", "kind":"codex"}
+        for event in ("done", "clear"):
+            with tempfile.TemporaryDirectory() as folder, \
+                    patch.object(s, "process", return_value=(Path(folder), "3", True)), \
+                    patch.object(s, "clients", return_value=[row]), \
+                    patch.object(s, "publish", side_effect=[True, BlockingIOError(), True]) as publish, \
+                    patch.object(s.time, "monotonic", side_effect=[0, 1, 1, 2, 2, 3]), \
+                    patch.object(s.select, "select", side_effect=[([0], [], []), ([], [], []), ([0], [], [])]), \
+                    patch.object(s.os, "read", side_effect=[f"\033]7501;state=working\a\033]7501;state={event}\a".encode(), b""]):
+                (Path(folder) / "comm").write_text("codex")
+                s.forward("%1", 1, "codex", False, {})
+                self.assertEqual([c.args[1] for c in publish.call_args_list], ["working", event, event])
+
+    def test_no_capability_response_to_a_background_process(self):
+        s = self.s
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(s, "process", return_value=(Path(folder), "3", False)), \
+                patch.object(s.select, "select", return_value=([0], [], [])), \
+                patch.object(s.os, "read", side_effect=[b"\033]7501;?\a", b""]), \
+                patch.object(s.os, "write") as write:
+            (Path(folder) / "comm").write_text("codex")
+            s.forward("%1", 1, "codex", False, {})
+            write.assert_not_called()
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux helpers")

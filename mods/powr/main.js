@@ -1,10 +1,10 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, agents, focused, spaces, theme, home, appHome, notify, run, props, shared, setShared,
+import { exec, agents, terminals, focused, spaces, theme, home, appHome, notify, run, props, shared, setShared,
 	closeOverlay, layout, openOverlay, readTextFile, writeTextFile } from "herdr";
 import { swapMod, savedSizes } from "./layout-swap.js";
 import { usageLine, withUsage, UNKNOWN, COLORS, paint } from "./switchr-accounts.js";
-import { agentCopyOptions, switchrArgv, terminalRoute } from "./switchr-machine.js";
+import { agentCopyOptions, protectedAccount, switchrArgv, terminalRoute } from "./switchr-machine.js";
 import { MobileRelay } from "./mobile-relay.js";
 
 // Powr: one button in the chrome and one panel. The panel switches the
@@ -450,6 +450,13 @@ export default class Powr extends View {
       try {
         const remotes = agents().filter(a => ["claude-code", "codex", "antigravity", "agy", "antigravity-cli"].includes(a.app))
           .map(a => terminalRoute(a.address)?.on).filter(Boolean);
+        // A CLI may not have completed the status handshake yet.
+        for (const term of terminals()) {
+          if (term.state === "live" && term.argv?.[3] === "herdr-safe") {
+            const on = terminalRoute(term.address)?.on;
+            if (on) remotes.push(on);
+          }
+        }
         const found = {};
         await Promise.all([null, ...new Set(remotes)].map(async (on) => {
           try {
@@ -1035,6 +1042,22 @@ export default class Powr extends View {
 
   moveTo(name, cx) {
     if (this.agent?.launchOnly) return;
+    if (this.agent?.persistent) {
+      const source = agents().find(a => a.address === this.address && a.pane === props()?.pane);
+      const space = source && spaces().find(s => s.id === source.space);
+      const term = terminals().find(t => t.address === this.address && t.state === "live");
+      const argv = protectedAccount(this.agent.kind, name);
+      if (!argv || !term || !this.agent.terminalPid || term.pid !== this.agent.terminalPid
+          || !this.route?.on || space?.machine !== this.route.on || source.app !== props().app) {
+        this.menuNote = "The original session changed. Reopen the account menu.";
+        cx.notify();
+        return;
+      }
+      run("tab.new", { space: space.id, ...(this.agent.folder ? { folder: this.agent.folder } : {}),
+        name: "tmux · " + KIND_NAMES[this.agent.kind] + " · " + name, argv });
+      if (props().overlay) closeOverlay(props().overlay);
+      return;
+    }
     if (this.agent?.kind === "gemini") {
       const source = agents().find(a => a.address === this.address);
       if (!source || !this.route || !this.agent.folder) {
@@ -1113,8 +1136,9 @@ export default class Powr extends View {
     if (agent.launchOnly) {
       return menu.child(note(`Started as ${agent.account}. Switchr cannot verify this session for an in-place move. Use + to start another account.`));
     }
-    if (agent.kind === "gemini") menu.child(note("Open another account in a new tab."));
-    const busy = agent.kind !== "gemini" && !["idle", "done", "error"].includes(agent.state);
+    if (agent.persistent) menu.child(note("Open a new tmux tab. This conversation stays here."));
+    else if (agent.kind === "gemini") menu.child(note("Open another account in a new tab."));
+    const busy = !agent.persistent && agent.kind !== "gemini" && !["idle", "done", "error"].includes(agent.state);
     for (const account of this.menuAccounts.filter((a) => a.kind === agent.kind)) {
       const current = account.name === agent.account;
       const loggedIn = !account.pending && (agent.kind === "gemini" && !account.main

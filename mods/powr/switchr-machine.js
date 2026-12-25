@@ -57,3 +57,9 @@ export function switchrArgv(local, on, args) {
   return on ? ["sh", "-c", 'exec "$HOME/.local/bin/herdr-switchr" "$@"', "herdr-switchr", ...args]
     : [local, ...args];
 }
+
+export function protectedAccount(kind, alias) {
+  if (!["codex", "claude", "gemini"].includes(kind) || typeof alias !== "string"
+      || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(alias)) return null;
+  return ["sh", "-c", 'exec "$HOME/.local/bin/herdr-safe" "$@"', "herdr-safe", "new", kind, alias];
+}

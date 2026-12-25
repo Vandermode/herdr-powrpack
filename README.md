@@ -384,7 +384,7 @@ For one direct launch, press **N** before the agent digit. Reopening the
 menu restores the tmux default. If the helper or program is unavailable,
 the menu requires this explicit choice before launching without protection.
 
-On the Linux host, install the two helpers from this checkout after installing
+On the Linux host, install the three helpers from this checkout after installing
 remote Switchr. Run `python3 -I scripts/herdr-safe.py install` as the
 same user. Use the default tmux socket, tmux 3.2a or newer, and systemd
 with cgroup v2. If no server is running, open an independent SSH login
@@ -410,8 +410,28 @@ changes global tmux options or systemd policy.
   terminal content or environment variables are logged.
 
 Only new launches through this menu get protection. A host reboot or loss
-of the tmux server still ends these sessions. Herdr's agent status, account
-switching and completion alerts may be unavailable inside tmux.
+of the tmux server still ends these sessions.
+
+**Agents and notifications.** For a managed single-pane agent, the helper
+uses a per-pane tmux pipe to answer the OSC 7501 capability query and
+forward validated status, reason and progress to attached Herdr clients.
+It reads the live byte stream locally without logging it. It never forwards
+terminal text, titles, prompts or commands. Ordinary shells and unrelated
+tmux sessions have no such pipe. If another program owns the pipe, it is
+left alone. Update both remote Switchr and the desktop Powr and Switchr
+Agents mods along with the helpers.
+
+Claude can also supply status from its PID-verified session record. Run
+`~/.local/bin/herdr-status repair` once to follow older managed Claude
+sessions without restarting them. Other pre-upgrade tabs need a new launch
+for native reporting. The **Connected** row indicates a live program without
+a reliable state, for example during some first-run prompts. Completion
+alerts require an attached Herdr client and a reported turn. Reattaching
+does not replay an old completion.
+
+To use another account, right-click a reporting agent and select the account.
+Switchr opens a separate persistent tab in the same project and leaves the
+original conversation running. It never types a quit command into tmux.
 
 ## For coding agents
 

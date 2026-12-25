@@ -76,6 +76,34 @@ TITLE_IMPORT = 'import { switchrAgentTitle } from "./switchr.js";'
 
 
 def patch(source):
+    source = _titles(source)
+    anchor = ".when(list.length === 0 && !collapsed,"
+    if "import { connectedPanes }" in source or anchor not in source:
+        return source
+    _once(source, anchor, "empty list")
+    _once(source, "const rows = collapsed", "connected panes")
+    source = source.replace(TITLE_IMPORT, 'import { connectedPanes } from "./switchr.js";\n' + TITLE_IMPORT)
+    source = source.replace(anchor, ".when(rows.length === 0 && !collapsed,")
+    root = "    return v_flex()\n      .size_full()"
+    head, tail = source.split("const rows = collapsed", 1)
+    _once(tail, root, "connected panes list")
+    tail = tail.replace(root, """    for (const x of connectedPanes(all, panes(), agents(), agentRows)) {
+      const iconName = x.kind === "gemini" ? "antigravity" : x.kind;
+      const label = [folders.get(x.address), x.name].filter(Boolean).join(" · ");
+      rows.push(h_flex().id("attached-" + x.address).h(29).px(8).gap(6).items_center()
+        .flex_none().rounded(6).text_color(t.foreground).hover(el => el.bg(t.hover))
+        .tooltip(label + " · Connected, no status reported")
+        .on_click(() => run("pane.focus", { pane: x.pane }))
+        .child(image("icons/" + iconName + ".svg").size(14))
+        .when(!collapsed, el => el.child(div().flex_1().truncate().child(label))
+          .child(div().text_size(10).text_color(t.dim).child("Connected"))));
+    }
+
+""" + root)
+    return head + "const rows = collapsed" + tail
+
+
+def _titles(source):
     source = _tree(_badges(source))
     if TITLE_IMPORT in source:
         return source

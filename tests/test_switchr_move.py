@@ -547,6 +547,16 @@ class WhichTests(unittest.TestCase):
             self.assertTrue(switchr._codex_rollout_is_main(path, SESSION))
             self.assertFalse(switchr._codex_rollout_is_main(path, "another-session"))
 
+    def test_missing_persistent_mapping_never_uses_the_tmux_clients_account(self):
+        listing = {"terminals": [{"address": "t2", "agent": "codex"}]}
+        info = {"address":"t2", "foreground":{"name":"tmux: client", "pid":98},
+                "status":{"app":"codex", "state":"idle"}}
+        with patch.object(switchr, "_hc", side_effect=[listing, info]), \
+                patch.object(switchr, "_persistent_clients", return_value={}), \
+                patch.object(switchr, "account_of") as account_of:
+            self.assertEqual(switchr.which(), {})
+            account_of.assert_not_called()
+
     def test_which_lists_agent_terminals(self):
         listing = {"hidden_finished": 0, "terminals": [
             {"address": "t1", "agent": "claude-code", "state": "live"},

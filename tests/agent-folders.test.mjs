@@ -4,7 +4,21 @@ import { test } from 'node:test';
 
 const file = new URL('../mods/switchr-agents-addon/switchr.js', import.meta.url);
 const source = (await readFile(file, 'utf8')).replace('from "herdr"', 'from "data:text/javascript,export let shared,openOverlay"');
-const { switchrAgentTitle, switchrFolderNames, switchrSubagents } = await import('data:text/javascript,' + encodeURIComponent(source));
+const { connectedPanes, switchrAgentTitle, switchrFolderNames, switchrSubagents } = await import('data:text/javascript,' + encodeURIComponent(source));
+
+test("verified live tmux panes can be focused before a report without inventing an idle state", () => {
+  const address = "server/t1";
+  const term = {address, state:"live", pid:45, argv:["sh","-c","helper","herdr-safe"]};
+  const pane = {terminal:address,pane:"p1"};
+  const records = {[address]:{terminalPid:45, persistent:true,kind:"claude",account:"main"}};
+  const rows = connectedPanes([term], [pane], [], records);
+  assert.equal(rows[0].pane, "p1");
+  assert.equal(rows[0].status, undefined);
+  assert.deepEqual(connectedPanes([term], [pane], [{address}], records), []);
+  assert.deepEqual(connectedPanes([term], [pane], [], {"other/t1":records[address]}), []);
+  for (const change of [{state:"finished"}, {pid:46}, {argv:["bash"]}])
+    assert.deepEqual(connectedPanes([{...term,...change}], [pane], [], records), []);
+});
 
 const live = (tab, agent) => tab.named ? tab.name : agent.title || tab.name;
 const codex = { app: 'codex', title: 'Audit launch flow', program: { name: 'Codex' } };

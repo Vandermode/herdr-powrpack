@@ -1459,18 +1459,83 @@ def _agy_title(pid, name):
         return None  # no procfs, retired process, locked database or different CLI schema
 
 
+def _persistent_clients():
+    """Only the installed, user-owned helper can map a tmux client to its pane."""
+    if os.environ.get("SWITCHR_REMOTE") != "1":
+        return {}
+    helper = Path.home() / ".local/bin/herdr-status"
+    try:
+        if not helper.is_file() or helper.is_symlink():
+            return {}
+        st = helper.stat()
+        if st.st_uid != os.getuid() or st.st_mode & 0o022:
+            return {}
+        data = subprocess.check_output(["/usr/bin/python3", "-I", str(helper), "clients"],
+                                       timeout=5, stderr=subprocess.DEVNULL)
+        return {r["address"]: r for r in json.loads(data) if r.get("kind") in (*KINDS, "grok")}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _persistent_account(info, client):
+    """Resolve an attached agent for display only. Never move the tmux process."""
+    fg = info.get("foreground") or {}
+    kind, pid = client["kind"], client["pid"]
+    if (info.get("state") != "live" or info.get("address") != client["address"]
+            or fg.get("pid") != client["client"] or fg.get("name") != "tmux: client"
+            or (info.get("status") and HC_AGENTS.get(info["status"].get("app"), info["status"].get("app")) != kind)):
+        return None
+    try:
+        if (str(_job(pid)[1]) != client["started"] or str(_job(fg["pid"])[1]) != client["birth"]):
+            return None
+        base = {"kind": kind, "persistent": True, "terminalPid": info.get("pid"),
+                "state": (info.get("status") or {}).get("state")}
+        if kind == "grok":
+            return base
+        current = account_of(pid, kind)
+        # Codex can disable /proc/environ. In that case the validated managed
+        # session's explicit launch alias may label a tab but cannot authorize a move.
+        name = current[1] if current else client.get("alias") if kind == "codex" else None
+        if not name or not NAME_RE.fullmatch(name) or not account(kind, name):
+            return base
+        try:
+            cwd = os.readlink(_proc_path(pid, "cwd"))
+        except OSError:
+            cwd = info.get("cwd") or fg.get("cwd")
+        reg = load_registry()
+        row = {**base, "account": name, "main": name == reg["main"].get(kind, "main"),
+               "color": color_of(kind, name, reg), "folder": cwd}
+        if kind == "gemini":
+            title = _agy_title(pid, name)
+            if title:
+                row["threadTitle"] = title
+        return row
+    except (OSError, ValueError, IndexError, SwitchrError):
+        return None
+
+
 def which(kind_filter=None):
     """Map this machine's terminal IDs to their account and status."""
     out = {}
     codex_jobs = {}
     resumed_clients = {}
     listing = _hc(["ls"])
+    persistent = _persistent_clients()
     terminals = listing.get("terminals", []) if isinstance(listing, dict) else listing
     for item in terminals or []:
         reported = HC_AGENTS.get(item.get("agent"))
         address = item.get("address")
         if not address or "/" in address:
             continue  # The PID in a qualified terminal belongs to another machine.
+        client = persistent.get(address)
+        if client and (not kind_filter or client["kind"] == kind_filter):
+            with contextlib.suppress(SwitchrError, OSError, ValueError, IndexError):
+                row = _persistent_account(_hc(["get", address]), client)
+                if row:
+                    out[address] = row
+                    if row["kind"] == "codex":
+                        codex_jobs[address] = (client["pid"], _job(client["pid"]))
+            continue
         managed = desktop_session.possible(address)
         if not managed and (not reported or (kind_filter and reported != kind_filter)):
             continue
@@ -1479,6 +1544,10 @@ def which(kind_filter=None):
         except SwitchrError:
             continue
         foreground = info.get("foreground") or {}
+        if foreground.get("name") == "tmux: client" or "herdr-safe" in (info.get("argv") or []):
+            # A failed pane lookup must not turn the outer client's environment
+            # into a main-account badge for a different agent inside tmux.
+            continue
         if managed:
             try:
                 pinned = desktop_session.connect(address, foreground.get("pid"))
@@ -1742,6 +1811,8 @@ def move(address, name, *, expected_instance=None):
     except SwitchrError as error:
         return _result(False, f"Could not read that terminal: {error}")
     foreground = info.get("foreground") or {}
+    if foreground.get("name") == "tmux: client":
+        return _result(False, "Open the other account in a new persistent tab. The original task stays running.")
     foreground_pid = foreground.get("pid")
     try:
         target = desktop_session.connect(address, foreground_pid)

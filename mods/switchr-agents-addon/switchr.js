@@ -1,5 +1,24 @@
 import { shared, openOverlay } from "herdr";
 
+// A live, validated pane is not evidence of work or completion. Give it
+// a separate focusable row until the native Herdr agent appears.
+export function connectedPanes(terminals, panes, agents, records) {
+	const seen = new Set(agents.map(a => a.address));
+	const names = { codex: "Codex", claude: "Claude Code", gemini: "Antigravity", grok: "Grok" };
+	const rows = [];
+	for (const t of terminals) {
+		const r = records?.[t.address];
+		if (!r?.persistent || !r.terminalPid || r.terminalPid !== t.pid || t.state !== "live"
+			|| seen.has(t.address) || t.argv?.[3] !== "herdr-safe" || !Object.hasOwn(names, r.kind)) continue;
+		const pane = panes.find(p => p.terminal === t.address);
+		if (!pane || pane.status) continue;
+		seen.add(t.address);
+		rows.push({ pane: pane.pane, address: t.address, kind: r.kind,
+			name: names[r.kind] + (r.account ? " · " + r.account : "") });
+	}
+	return rows;
+}
+
 // Core addresses include the machine, even when two machines both have a t1.
 export function switchrFolderNames(terminals) {
 	const names = new Map();

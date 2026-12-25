@@ -7,6 +7,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -60,10 +61,14 @@ def command(kind, account=None):
         if not account or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", account):
             raise ValueError("Select a registered Codex account.")
         return [switchr, "run", "codex", account, "--", "--no-daemon"]
+    if kind in ("claude", "gemini"):
+        if account is not None:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", account):
+                raise ValueError("Select a registered account.")
+            return [switchr, "run", kind, account]
+        return [switchr, "run-default", kind]
     if account is not None:
         raise ValueError("Unexpected account.")
-    if kind in ("claude", "gemini"):
-        return [switchr, "run-default", kind]
     if kind == "shell":
         return [pwd.getpwuid(os.getuid()).pw_shell, "-l"]
     if kind == "watch":
@@ -71,6 +76,24 @@ def command(kind, account=None):
     if kind == "grok":
         return [str(BIN / "grok")]
     raise ValueError("Unsupported program.")
+
+
+def status_pipe(kind):
+    pane = os.environ.get("TMUX_PANE", "")
+    if kind == "shell" or kind == "watch" or not re.fullmatch(r"%\d+", pane):
+        return
+    status = Path(__file__).resolve().with_name("herdr-status")
+    if not status.is_file() or not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(status)):
+        return
+    # tmux expands strftime templates in pipe-pane commands, including %1234.
+    line = "exec " + shlex.join(["/usr/bin/python3", "-I", str(status), "pipe", pane[1:], str(os.getpid()), kind])
+    try:
+        # Check ownership of the target and the free pipe in tmux's command queue.
+        test = "#{&&:#{==:#{pane_pipe},0},#{==:#{pane_pid}," + str(os.getpid()) + "}}"
+        subprocess.run(tmux("if-shell", "-F", "-t", pane, test,
+                            "pipe-pane -IO -t " + pane + " " + shlex.quote(line)), check=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        print("Herdr status unavailable. The agent can still run.", file=sys.stderr)
 
 
 def inside(directory, kind, account):
@@ -81,8 +104,9 @@ def inside(directory, kind, account):
     os.environ["PATH"] = f"{BIN}:/usr/local/bin:/usr/bin:/bin"
     os.environ["PWD"] = os.getcwd()
     for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "SWITCHR_AGY_PROFILE",
-                "HC_TERMINAL", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HC_SESSION"):
+                "HC_TERMINAL", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HC_SESSION", "HC_SCOPE"):
         os.environ.pop(key, None)
+    status_pipe(kind)
     os.execv(argv[0], argv)
 
 
@@ -101,7 +125,7 @@ def start(kind, account):
     command(kind, account)
     cwd = Path.cwd()
     folder = re.sub(r"[^A-Za-z0-9_-]", "_", cwd.name)[:28] or "home"
-    label = kind + ("-" + account if account else "")
+    label = kind + ("-" + account if kind == "codex" else "")
     name = f"herdr-{folder}--{label}--{secrets.token_hex(6)}"
     # tmux takes multiple command arguments as argv. An encoded cwd also
     # avoids tmux interpreting format strings or semicolons in directory names.
@@ -120,7 +144,7 @@ def install():
     BIN.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).resolve().parent
     programs = {}
-    for name in ("herdr-watch", "herdr-safe"):
+    for name in ("herdr-watch", "herdr-status", "herdr-safe"):
         data = (source / (name + ".py")).read_text(encoding="utf-8").encode()
         target = BIN / name
         if target.is_symlink() or (target.exists() and
