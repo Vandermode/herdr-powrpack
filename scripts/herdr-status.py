@@ -2,6 +2,7 @@
 """Herdr status relay for one Switchr tmux pane (Linux, user-owned PTYs only)."""
 import argparse
 import contextlib
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -168,7 +169,79 @@ def claude_titles(title):
     return names
 
 
-def attached_job(root, proc, pane, parent):
+def job_time_ms(value):
+    if isinstance(value, str):
+        try:
+            date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if date.tzinfo is not None:
+                return round(date.timestamp() * 1000)
+        except (ValueError, OverflowError, OSError):
+            pass
+    return None
+
+
+class ClaudeTurn:
+    """Merge a worker's immediate state with its slower daemon summary."""
+
+    def __init__(self):
+        self.source = None
+        self.early_ms = 0
+        self.early_state = None
+
+    def observe(self, session, job=None):
+        # An interactive turn can end with background shell commands still running.
+        live = {"idle": "idle", "shell": "idle", "working": "working", "busy": "working",
+                "blocked": "blocked", "waiting_for_input": "blocked", "error": "error"}.get(session.get("status"))
+        source = None if job is None else tuple(session.get(k) for k in ("sessionId", "jobId", "pid", "procStart"))
+        if source != self.source:
+            self.source = source
+            self.early_ms = 0
+            self.early_state = None
+        if job is None:
+            return live
+
+        summary = {"working": "working", "blocked": "blocked", "error": "error",
+                   "done": "idle", "idle": "idle"}.get(job.get("state"))
+        if summary in ("blocked", "error", None):
+            return summary
+        changed = session.get("statusUpdatedAt")
+        stamped = type(changed) is int and changed > 0
+        if summary == "working":
+            # Background shell tasks can keep the daemon job running long
+            # after Claude has reported an idle turn. Require both sources.
+            updated = job_time_ms(job.get("updatedAt"))
+            if (live == "working" and stamped and job.get("tempo") == "idle"
+                    and updated is not None and changed > max(updated, self.early_ms)):
+                # The idle marker may belong to the previous turn even
+                # though the enclosing job has been running continuously.
+                self.early_ms = changed
+            if (live == "idle" and stamped and job.get("tempo") == "idle"
+                    and not job.get("needs") and updated is not None
+                    and min(updated, changed) > self.early_ms):
+                self.early_ms = 0
+                self.early_state = None
+                return "idle"
+            if live in ("blocked", "error") and stamped and updated is not None and changed > updated:
+                return live
+            if self.early_ms:
+                self.early_state = "working"
+            return summary
+
+        # A previous done can outlast an entire short turn. Never accept it
+        # as a *new* completion just because the worker returned to shell.
+        ended = job_time_ms(job.get("lastTerminalAt") or job.get("updatedAt"))
+        if ended is None:
+            return self.early_state or summary
+        if ended >= self.early_ms:
+            self.early_ms = 0
+            self.early_state = None
+        if (stamped and changed > max(ended, self.early_ms)
+                and live in ("working", "blocked", "error")):
+            self.early_ms, self.early_state = changed, live
+        return self.early_state or summary
+
+
+def attached_job(root, proc, pane, parent, turn):
     # parkedJobId identifies the job LEFT BEHIND, not the one being viewed.
     # The pane title contains the attached worker's name. This is
     # only a lookup hint, never an instruction, path, or source of status.
@@ -214,11 +287,10 @@ def attached_job(root, proc, pane, parent):
     if (data.get("daemonShort") != job or data.get("sessionId") != worker["sessionId"]
             or data.get("name") != worker["name"] or data.get("cwd") != parent["cwd"]):
         return None
-    return {"working": "working", "blocked": "blocked", "error": "error",
-            "done": "idle", "idle": "idle"}.get(data.get("state"))
+    return turn.observe(worker, data)
 
 
-def claude_snapshot(proc, started, pane):
+def claude_snapshot(proc, started, pane, turn=None):
     # The interactive process can stay idle for a whole attached background
     # turn. Check even after an initial native OSC report from the front end.
     try:
@@ -228,12 +300,11 @@ def claude_snapshot(proc, started, pane):
         data = record(root / "sessions" / (proc.name + ".json")) if root.is_absolute() else {}
         if str(data.get("procStart")) != started or str(data.get("pid")) != proc.name:
             return None, False
-        state = {"idle": "idle", "working": "working", "busy": "working", "shell": "working",
-                 "blocked": "blocked", "waiting_for_input": "blocked", "error": "error"}.get(data.get("status"))
+        turn = turn or ClaudeTurn()
         if pane and data.get("parkedJobId"):
             # Missing or ambiguous metadata is not a return to the front end.
-            return attached_job(root, proc, pane, data), True
-        return state, False
+            return attached_job(root, proc, pane, data, turn), True
+        return turn.observe(data), False
     except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
         return None, False
 
@@ -244,6 +315,7 @@ def claude_status(proc, started):
 
 class ClaudeTracker:
     def __init__(self):
+        self.turn = ClaudeTurn()
         self.parked = False
         self.uncertain = False
         self.next_lookup = 0
@@ -255,7 +327,7 @@ class ClaudeTracker:
         if self.parked and now < self.next_lookup and not prompt_event:
             return []
         self.next_lookup = now + .75
-        return self.reconcile(claude_snapshot(proc, started, pane), state, events, native)
+        return self.reconcile(claude_snapshot(proc, started, pane, self.turn), state, events, native)
 
     def reconcile(self, snapshot, state, events, native):
         observed, parked = snapshot

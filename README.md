@@ -436,6 +436,12 @@ without Claude's leading `✳ ` marker. Overlapping names or pane titles
 remain ambiguous. It checks the executable, PID,
 start time, job ID and session ID before using the job's reported state.
 The title is a local matching hint. No terminal text is parsed or sent.
+A newer busy timestamp from the verified worker starts a turn even when
+the job summary still says the previous turn finished. Explicit prompts
+and errors retain priority. For older interactive sessions without native
+reports, background shell commands alone do not keep the agent Working.
+For an attached job that remains running, the relay also checks the
+daemon's idle indicator before treating those commands as background work.
 If the match becomes ambiguous, existing viewers keep the last confirmed
 state until the association recovers or Claude returns to the front end.
 New viewers wait for a verified state. A failed lookup never ends a turn.

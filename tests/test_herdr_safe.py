@@ -213,6 +213,83 @@ class StatusTest(unittest.TestCase):
             (sessions / "82.json").write_text(json.dumps({**worker, "pid": 82}))
             self.assertEqual(sample(), (None, True))
 
+    def test_busy_worker_beats_stale_completion_but_not_a_newer_end_or_real_prompt(self):
+        def turn(worker, job=None):
+            return self.s.ClaudeTurn().observe(worker, job)
+
+        worker = {"status": "busy", "statusUpdatedAt": 1798233198890}
+        job = {"state": "done", "lastTerminalAt": "2026-12-25T21:09:25.000Z",
+               "updatedAt": "2026-12-25T21:13:25.000Z"}
+        self.assertEqual(turn(worker, job), "working")
+        self.assertEqual(turn(dict(worker, status="waiting_for_input"), job), "blocked")
+        self.assertEqual(turn(dict(worker, status="error"), job), "error")
+        self.assertEqual(turn(worker, {"state": "idle", "updatedAt": "2026-12-26T00:13:18.889+03:00"}),
+                         "working")
+        self.assertEqual(turn(worker, dict(job, lastTerminalAt="2026-12-25T21:13:18.890Z")), "idle")
+        self.assertEqual(turn(worker, dict(job, lastTerminalAt="2026-12-25T21:13:19Z")), "idle")
+        for invalid in (False, None, "1798233198890", -1):
+            self.assertEqual(turn(dict(worker, statusUpdatedAt=invalid), job), "idle")
+        for invalid in ("bad", "2026-12-25T21:09:25", 123):
+            self.assertEqual(turn(worker, dict(job, lastTerminalAt=invalid)), "idle")
+        for state in ("blocked", "error", "working"):
+            self.assertEqual(turn(worker, dict(job, state=state)), state)
+        self.assertEqual(turn({"status": "shell"}, {"state": "working"}), "working")
+        self.assertEqual(turn({"status": "shell"}), "idle")
+        self.assertEqual(turn({"status": "busy"}), "working")
+        self.assertEqual(turn({"status": "waiting_for_input"}), "blocked")
+
+    def test_fast_turn_during_slow_job_refresh(self):
+        track = self.s.ClaudeTracker()
+        job = {"state": "done", "updatedAt": "2026-12-25T21:09:25.000Z"}
+        worker = {"status": "shell"}
+        state, events = "idle", []
+        for second in range(40):
+            if second == 1:
+                worker.update(status="busy", statusUpdatedAt=1798233198890)
+            if second == 31:
+                job["state"] = "working"
+            if second == 34:
+                worker["status"] = "shell"
+            if second == 36:
+                job.update(state="done", updatedAt="2026-12-25T21:13:55.000Z")
+            snapshot = track.turn.observe(worker, job), True
+            for change in track.reconcile(snapshot, state, ["idle"], True):
+                events.append((second, change))
+                state = change
+        self.assertEqual(events, [(1, "working"), (36, "idle")])
+
+    def test_worker_finishes_before_daemon_sees_start(self):
+        tracker = self.s.ClaudeTurn()
+        busy = {"status": "busy", "statusUpdatedAt": 1798233198890, "sessionId": "one", "pid": 1}
+        shell = dict(busy, status="shell", statusUpdatedAt=1798233200000)
+        old = {"state": "done", "lastTerminalAt": "2026-12-25T21:09:25.000Z"}
+        self.assertEqual(tracker.observe(busy, old), "working")
+        self.assertEqual(tracker.observe(shell, old), "working")
+        self.assertEqual(tracker.observe(shell, {"state": "working"}), "working")
+        self.assertEqual(tracker.observe(shell, old), "working")
+        self.assertEqual(tracker.observe(shell, dict(old, lastTerminalAt="2026-12-25T21:13:55Z")), "idle")
+        self.assertEqual(tracker.observe(busy, old), "working")
+        self.assertEqual(tracker.observe(dict(shell, sessionId="two"), old), "idle")
+
+    def test_background_shell_tasks_can_outlive_the_turn(self):
+        tracker = self.s.ClaudeTurn()
+        session = {"status": "busy", "statusUpdatedAt": 1798233198890}
+        job = {"state": "working", "tempo": "idle", "updatedAt": "2026-12-25T21:18:50.320Z",
+               "inFlight": {"tasks": 5, "queued": 0}}
+        self.assertEqual(tracker.observe(session, job), "working")
+        session.update(status="shell", statusUpdatedAt=1798233530389)
+        self.assertEqual(tracker.observe(session, dict(job, tempo="active")), "working")
+        self.assertEqual(tracker.observe(session, job), "idle")
+        self.assertEqual(tracker.observe(session, dict(job, state="blocked")), "blocked")
+        self.assertEqual(tracker.observe(dict(session, status="waiting_for_input"), job), "blocked")
+        session.update(status="busy", statusUpdatedAt=1798233531390)
+        self.assertEqual(tracker.observe(session, job), "working")
+        session.update(status="shell", statusUpdatedAt=1798233532500)
+        sequence = [tracker.observe(session, job),
+                    tracker.observe(session, dict(job, tempo="active", updatedAt="2026-12-25T21:18:53Z")),
+                    tracker.observe(session, dict(job, updatedAt="2026-12-25T21:18:54Z"))]
+        self.assertEqual(sequence, ["working", "working", "idle"])
+
     def test_parked_frontend_never_reports_a_spurious_completion(self):
         track = self.s.ClaudeTracker().reconcile
         self.assertEqual(track(("working", True), "idle", ["idle"], True), ["working"])
