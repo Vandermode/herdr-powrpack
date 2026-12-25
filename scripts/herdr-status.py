@@ -155,9 +155,22 @@ def record(path, limit=65536):
         return {}
 
 
+def claude_titles(title):
+    """Accept a literal name or one Claude title decoration, never a fuzzy match."""
+    if not title or len(title) > 512 or not title.isprintable():
+        return set()
+    names = {title}
+    # Claude Code may prepend an eight-spoked asterisk to the live title.
+    # Its session and job files continue to contain the undecorated name.
+    plain = title.removeprefix("\u2733 ")
+    if plain:
+        names.add(plain)
+    return names
+
+
 def attached_job(root, proc, pane, parent):
     # parkedJobId identifies the job LEFT BEHIND, not the one being viewed.
-    # The daemon gives the pane the attached worker's exact name. This is
+    # The pane title contains the attached worker's name. This is
     # only a lookup hint, never an instruction, path, or source of status.
     if not (pane and re.fullmatch(r"%\d+", pane) and parent.get("kind") == "interactive"
             and parent.get("parkedJobId") and parent.get("cwd")):
@@ -168,16 +181,17 @@ def attached_job(root, proc, pane, parent):
     titles = [row[3] for row in panes if len(row) == 4 and row[:2] == [pane, proc.name] and row[2] != "0"]
     if len(titles) != 1:
         return None
-    title = titles[0]
-    if (not title or len(title) > 512 or not title.isprintable()
-            or sum(1 for row in panes if len(row) == 4 and row[3] == title) != 1):
+    candidates = claude_titles(titles[0])
+    if not candidates or sum(1 for row in panes if len(row) == 4 and
+                             candidates.intersection(claude_titles(row[3]))) != 1:
         return None
     matches = []
     for path in (root / "sessions").glob("*.json"):
         if not re.fullmatch(r"[1-9]\d{0,9}", path.stem) or path.stem == proc.name:
             continue
         worker = record(path)
-        if (worker.get("kind") != "bg" or worker.get("name") != title
+        if (worker.get("kind") != "bg" or not isinstance(worker.get("name"), str)
+                or worker["name"] not in candidates
                 or worker.get("cwd") != parent["cwd"] or str(worker.get("pid")) != path.stem):
             continue
         try:
@@ -198,7 +212,7 @@ def attached_job(root, proc, pane, parent):
         return None
     data = record(root / "jobs" / job / "state.json", 1024 * 1024)
     if (data.get("daemonShort") != job or data.get("sessionId") != worker["sessionId"]
-            or data.get("name") != title or data.get("cwd") != parent["cwd"]):
+            or data.get("name") != worker["name"] or data.get("cwd") != parent["cwd"]):
         return None
     return {"working": "working", "blocked": "blocked", "error": "error",
             "done": "idle", "idle": "idle"}.get(data.get("state"))
@@ -233,10 +247,12 @@ class ClaudeTracker:
         self.parked = False
         self.uncertain = False
         self.next_lookup = 0
+        self.prompt_over = None
 
     def update(self, proc, started, pane, now, state, events, native):
         # Bound directory scans even if a busy front end emits a stream of OSCs.
-        if self.parked and now < self.next_lookup:
+        prompt_event = events and (self.prompt_over or events[-1].startswith("blocked:kind="))
+        if self.parked and now < self.next_lookup and not prompt_event:
             return []
         self.next_lookup = now + .75
         return self.reconcile(claude_snapshot(proc, started, pane), state, events, native)
@@ -248,9 +264,28 @@ class ClaudeTracker:
             self.parked = parked
         self.uncertain = self.parked and not observed
         if not self.parked:
+            self.prompt_over = None
             if observed and (not native or previous) and not events and observed != state:
                 return [observed]
             return events
+
+        # An explicit permission, question or sign-in request can precede
+        # the job file update. Do not let the same old snapshot cancel it.
+        if events and events[-1].startswith("blocked:kind="):
+            self.prompt_over = observed or "unknown"
+            return [events[-1]] if events[-1] != state else []
+        if self.prompt_over:
+            if events and not events[-1].startswith("blocked"):
+                self.prompt_over = None
+            elif self.uncertain:
+                return []
+            elif self.prompt_over == "unknown":
+                self.prompt_over = observed
+                return []
+            elif observed == self.prompt_over:
+                return []
+            else:
+                self.prompt_over = None
 
         # Core counts working -> clear as an ended turn, even after a long
         # outage. Wait for positive evidence, including when titles collide.

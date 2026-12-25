@@ -193,6 +193,23 @@ class StatusTest(unittest.TestCase):
             pane.return_value = b"%1 42 1 Task A\n"
             job.write_text(json.dumps({**state, "state": "done"}))
             self.assertEqual(sample(), ("idle", True))
+            # The title gains a star on completion. The daemon's worker and
+            # job records retain their original names, even for a blocked turn.
+            pane.return_value = "%1 42 1 \u2733 Task A\n".encode()
+            for reported, expected in [("blocked", "blocked"), ("working", "working"), ("done", "idle")]:
+                job.write_text(json.dumps({**state, "state": reported}))
+                self.assertEqual(sample(), (expected, True))
+            job.write_text(json.dumps({**state, "name": "\u2733 Task A"}))
+            self.assertEqual(sample(), (None, True))
+            job.write_text(json.dumps(state))
+            for title in ("other Task A", "\u2733  Task A", "\u2733 \u2733 Task A", "Task A extra",
+                          "\u2733 Task A\n%2 50 1 Task A", "Task A\n%2 50 1 \u2733 Task A"):
+                pane.return_value = ("%1 42 1 " + title + "\n").encode()
+                self.assertEqual(sample(), (None, True), title)
+            pane.return_value = "%1 42 1 \u2733 Task A\n".encode()
+            (sessions / "82.json").write_text(json.dumps({**worker, "pid": 82, "name": "\u2733 Task A"}))
+            self.assertEqual(sample(), (None, True))
+            pane.return_value = b"%1 42 1 Task A\n"
             (sessions / "82.json").write_text(json.dumps({**worker, "pid": 82}))
             self.assertEqual(sample(), (None, True))
 
@@ -223,6 +240,26 @@ class StatusTest(unittest.TestCase):
             self.assertEqual(self.s.record(target, 2), {})
             target.write_text("[0]")
             self.assertEqual(self.s.record(target), {})
+
+    def test_prompt_precedes_job_update_even_during_lookup_throttle(self):
+        for kind in ("permission", "auth", "question"):
+            tracker = self.s.ClaudeTracker()
+            prompt = "blocked:kind=" + kind
+            with patch.object(self.s, "claude_snapshot", return_value=("idle", True)) as sample:
+                def update(at, state, events):
+                    return tracker.update(None, "55", "%1", at, state, events, True)
+
+                self.assertEqual(update(1, "idle", []), [])
+                self.assertEqual(update(1.1, "idle", [prompt]), [prompt])
+                self.assertEqual(update(3, prompt, []), [])
+                sample.return_value = (None, True)
+                self.assertEqual(update(4, prompt, []), [])
+                sample.return_value = ("blocked", True)
+                self.assertEqual(update(5, prompt, []), [])
+                sample.return_value = ("working", True)
+                self.assertEqual(update(6, prompt, []), ["working"])
+                self.assertEqual(update(6.1, "working", [prompt]), [prompt])
+                self.assertEqual(update(6.2, prompt, ["working"]), ["working"])
 
     def test_repair_includes_detached_continues_after_exit_and_preserves_existing_pipes(self):
         s = self.s

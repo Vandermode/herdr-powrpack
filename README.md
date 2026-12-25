@@ -430,8 +430,10 @@ Agents mods along with the helpers.
 Claude can also supply status from its PID-verified session record.
 When Claude parks the interactive session to display a background job,
 the front end may report idle throughout that job. The helper looks for
-a unique exact match between the managed pane title and a live worker
-in that Claude profile and directory. It checks the executable, PID,
+a unique match between the managed pane title and a live worker
+in that Claude profile and directory. It accepts the exact name with or
+without Claude's leading `✳ ` marker. Overlapping names or pane titles
+remain ambiguous. It checks the executable, PID,
 start time, job ID and session ID before using the job's reported state.
 The title is a local matching hint. No terminal text is parsed or sent.
 If the match becomes ambiguous, existing viewers keep the last confirmed
