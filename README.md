@@ -369,6 +369,42 @@ copy up to date. If a Herdr update changes the list too much to copy, the
 installer says so; adding, starting and the new-agent menu still work, only the
 badge and the right-press menu are missing.
 
+#### Persistent sessions on a remote Linux machine
+
+With Switchr enabled, open **+** or **Ctrl+Shift+A** in a remote space and
+press **T**. Choose **0** for a shell or use the same digits as the agent
+menu. Each launch creates a separate tmux session in the space's directory.
+Sign in through the regular menu first. Codex uses the selected account,
+Claude and Gemini (Antigravity) use their Switchr defaults.
+
+On the Linux host, install the two helpers from this checkout after installing
+remote Switchr. Run `python3 -I scripts/herdr-safe.py install` as the
+same user. Use the default tmux socket, tmux 3.2a or newer, and systemd
+with cgroup v2. If no server is running, open an independent SSH login
+outside Herdr and run `tmux new -d -s anchor`. Run
+`~/.local/bin/herdr-safe list` to check the server. The helper requires a
+login scope and checks that tmux will stay up without clients. It never
+changes global tmux options or systemd policy.
+
+- Detach with **Ctrl+B**, then **D** (default tmux prefix). Close the
+  terminal or lose the Herdr holder and the task can keep running.
+  Exit the CLI or shell to end the session.
+- Open **+ → T** again and choose the session by folder, program and ID.
+  **R** reconnects the most recently active detached task on that machine.
+  Clicking an attached session shares its terminal with the existing client.
+- **M** starts or reconnects the optional pressure monitor. Stop it with
+  **Ctrl+C**. Every two seconds it samples PSI, memory, disks and the top
+  20 processes by RSS for this user. It keeps a minute of history in memory.
+  A disappearing Herdr holder or memory PSI full avg10 crossing 50% saves
+  that history and 90 seconds after the last trigger in private JSON Lines
+  files under `~/.local/state/herdr-watch` (10 files, 4 MiB each).
+  These events can also occur during ordinary restarts. No command lines,
+  terminal content or environment variables are logged.
+
+Only new launches through this menu get protection. A host reboot or loss
+of the tmux server still ends these sessions. Herdr's agent status, account
+switching and completion alerts may be unavailable inside tmux.
+
 ## For coding agents
 
 From inside a Herdr pane:

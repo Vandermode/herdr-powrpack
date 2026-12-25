@@ -107,6 +107,16 @@ def connect(home, layout, herdr_app, local_switchr):
         native = replace_once(native, '"Could not check installed agents"', '(this.problem || "Could not check installed agents")')
         native = replace_once(native, "const agent = /^[1-9]$/", "const agent = !this.problem && /^[1-9]$/")
         native = replace_once(native, "i < 9 ? String(i + 1)", "!this.problem && i < 9 ? String(i + 1)")
+        native = replace_once(native, "167 + Math.max", "167 + (this.remote ? 31 : 0) + Math.max")
+        native = replace_once(native, "const agent = !this.problem", '''if (this.remote && e.key.toLowerCase() === "t") {
+          closeOverlay(props().overlay);
+          this.openPersistent();
+          return;
+        }
+        const agent = !this.problem''')
+        native = replace_once(native, '.child(this.row("space",', '''.when(this.remote, el => el.child(this.row("persistent",
+        svg("icons/tmux.svg").size(14).text_color(t.foreground), "Persistent sessions", () => this.openPersistent(), "T")))
+      .child(this.row("space",''')
         (menu / "native-menu.js").write_text(native, encoding="utf-8")
         for name in sorted(strips):
             dest = stage / ("switchr-" + name)

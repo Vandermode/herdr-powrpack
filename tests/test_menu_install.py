@@ -30,7 +30,9 @@ class MenuInstallTest(unittest.TestCase):
         (mods / "new-menu/main.js").write_text('agent => run("tab.new", { space: space?.id, argv: agent.run });\n'
                                                 '"Could not check installed agents";\n'
                                                 'const agent = /^[1-9]$/.test(e.key) ? installed[0] : null;\n'
-                                                'i < 9 ? String(i + 1) : "";')
+                                                'i < 9 ? String(i + 1) : "";\n'
+                                                '167 + Math.max(1, n);\n'
+                                                '.child(this.row("space", icon))')
 
     @staticmethod
     def check(*args):
@@ -53,6 +55,7 @@ class MenuInstallTest(unittest.TestCase):
         self.assertEqual(keys["layout:personal"], {"ctrl-shift-a": "mod.open:switchr-new-menu"})
         self.assertEqual(keys["global"]["f7"], "mod.open:new-menu")
         self.assertEqual(json.loads(self.layout.read_text())["content"]["mod"], "switchr-sheet-tabs")
+        self.assertIn('this.openPersistent()', (self.home / "mods/switchr-new-menu/native-menu.js").read_text())
 
     def test_concurrent_layout_edit_is_preserved(self):
         def editing(*args):

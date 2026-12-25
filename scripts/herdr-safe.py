@@ -1,0 +1,173 @@
+#!/usr/bin/python3 -I
+"""Start and reattach only Herdr-managed sessions on an independent Linux tmux server."""
+import argparse
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+
+
+TMUX = "/usr/bin/tmux"
+BIN = Path.home() / ".local/bin"
+SESSION = re.compile(r"herdr-([A-Za-z0-9_-]{1,28})--(shell|claude|gemini|grok|watch|codex-[a-z0-9][a-z0-9-]{0,23})--([0-9a-f]{12})")
+
+
+def tmux(*args):
+    # Never let a missing server be replaced by one in Herdr's own cgroup.
+    return [TMUX, "-N", *args]
+
+
+def check_group(pid):
+    proc = Path("/proc") / str(pid)
+    if proc.stat().st_uid != os.getuid():
+        raise ValueError("Unexpected tmux owner.")
+    group = (proc / "cgroup").read_text().splitlines()
+    if not any(re.fullmatch(r"0::/user.slice/user-\d+\.slice/session-[\w-]+\.scope", line) for line in group):
+        raise ValueError("tmux needs an independent login session outside the Herdr services.")
+
+
+def check_server():
+    result = subprocess.run(tmux("display-message", "-p", "#{pid}"), capture_output=True, text=True, timeout=5)
+    if result.returncode or not result.stdout.strip().isdigit():
+        raise ValueError("Start tmux from a separate SSH login first: tmux new -d -s anchor")
+    check_group(int(result.stdout))
+    exit_on_detach = subprocess.check_output(tmux("show-options", "-sv", "exit-unattached"), timeout=5)
+    if exit_on_detach.strip() != b"off":
+        raise ValueError("tmux exit-unattached must be off to keep sessions running.")
+
+
+def sessions():
+    fmt = "#{session_id} #{session_name} #{session_attached} #{session_activity}"
+    output = subprocess.check_output(tmux("list-sessions", "-F", fmt), timeout=5)
+    found = []
+    for line in output.decode(errors="replace").splitlines():
+        fields = line.split(" ")
+        if (len(fields) != 4 or not re.fullmatch(r"\$\d+", fields[0]) or not SESSION.fullmatch(fields[1])
+                or not fields[2].isdigit() or not fields[3].isdigit()):
+            continue
+        found.append({"id": fields[0], "name": fields[1], "attached": fields[2] != "0", "activity": int(fields[3])})
+    return sorted(found, key=lambda s: s["activity"], reverse=True)
+
+
+def command(kind, account=None):
+    switchr = str(BIN / "herdr-switchr")
+    if kind == "codex":
+        if not account or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", account):
+            raise ValueError("Select a registered Codex account.")
+        return [switchr, "run", "codex", account, "--", "--no-daemon"]
+    if account is not None:
+        raise ValueError("Unexpected account.")
+    if kind in ("claude", "gemini"):
+        return [switchr, "run-default", kind]
+    if kind == "shell":
+        return [pwd.getpwuid(os.getuid()).pw_shell, "-l"]
+    if kind == "watch":
+        return ["/usr/bin/python3", "-I", str(BIN / "herdr-watch")]
+    if kind == "grok":
+        return [str(BIN / "grok")]
+    raise ValueError("Unsupported program.")
+
+
+def inside(directory, kind, account):
+    # Recheck inside the new pane in case the server changed since discovery.
+    check_group("self")
+    os.chdir(os.fsdecode(bytes.fromhex(directory)))
+    argv = command(kind, account)
+    os.environ["PATH"] = f"{BIN}:/usr/local/bin:/usr/bin:/bin"
+    os.environ["PWD"] = os.getcwd()
+    for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "SWITCHR_AGY_PROFILE",
+                "HC_TERMINAL", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HC_SESSION"):
+        os.environ.pop(key, None)
+    os.execv(argv[0], argv)
+
+
+def attach(name):
+    if SESSION.fullmatch(name):
+        for row in sessions():
+            if row["name"] == name:
+                # Exact name, no detaching other clients or changing their SSH environment.
+                os.execv(TMUX, tmux("attach-session", "-E", "-t", "=" + name))
+    raise ValueError("That session has ended. Reopen Persistent sessions to refresh.")
+
+
+def start(kind, account):
+    command(kind, account)
+    cwd = Path.cwd()
+    folder = re.sub(r"[^A-Za-z0-9_-]", "_", cwd.name)[:28] or "home"
+    label = kind + ("-" + account if account else "")
+    name = f"herdr-{folder}--{label}--{secrets.token_hex(6)}"
+    # tmux takes multiple command arguments as argv. An encoded cwd also
+    # avoids tmux interpreting format strings or semicolons in directory names.
+    args = ["/usr/bin/python3", "-I", str(Path(__file__).resolve()), "inside", os.getcwdb().hex(), kind]
+    if account:
+        args.append(account)
+    sid = subprocess.check_output(tmux("new-session", "-d", "-E", "-P", "-F", "#{session_id}",
+                                      "-s", name, *args), text=True, timeout=8).strip()
+    if not re.fullmatch(r"\$\d+", sid):
+        raise ValueError("tmux did not return a session ID.")
+    subprocess.run(tmux("set-option", "-t", sid, "destroy-unattached", "off"), check=True, timeout=5)
+    attach(name)
+
+
+def install():
+    BIN.mkdir(parents=True, exist_ok=True)
+    source = Path(__file__).resolve().parent
+    programs = {}
+    for name in ("herdr-watch", "herdr-safe"):
+        data = (source / (name + ".py")).read_text(encoding="utf-8").encode()
+        target = BIN / name
+        if target.is_symlink() or (target.exists() and
+                                   (not target.is_file() or target.read_bytes().splitlines()[:2] != data.splitlines()[:2])):
+            raise ValueError(f"An existing program occupies {target}")
+        programs[target] = data
+    for target, data in programs.items():
+        with tempfile.NamedTemporaryFile(dir=BIN, delete=False) as f:
+            f.write(data)
+        try:
+            os.chmod(f.name, 0o700)
+            os.replace(f.name, target)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+        print(target)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("install")
+    actions.add_parser("list")
+    actions.add_parser("attach").add_argument("name")
+    for action in ("new", "inside"):
+        sub = actions.add_parser(action)
+        if action == "inside":
+            sub.add_argument("directory")
+        sub.add_argument("kind")
+        sub.add_argument("account", nargs="?")
+    args = parser.parse_args()
+    if args.action == "install":
+        install()
+        return
+    if args.action == "inside":
+        inside(args.directory, args.kind, args.account)
+        return
+    os.environ.pop("TMUX", None)
+    os.environ.pop("TMUX_TMPDIR", None)
+    check_server()
+    if args.action == "list":
+        print(json.dumps({"sessions": sessions(), "grok": os.access(BIN / "grok", os.X_OK)}))
+    elif args.action == "attach":
+        attach(args.name)
+    else:
+        start(args.kind, args.account)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"herdr-safe: {error}")
