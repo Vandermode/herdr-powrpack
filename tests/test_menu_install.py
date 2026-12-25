@@ -30,8 +30,14 @@ class MenuInstallTest(unittest.TestCase):
         (mods / "new-menu/main.js").write_text('agent => run("tab.new", { space: space?.id, argv: agent.run });\n'
                                                 '"Could not check installed agents";\n'
                                                 'const agent = /^[1-9]$/.test(e.key) ? installed[0] : null;\n'
-                                                'i < 9 ? String(i + 1) : "";\n'
+                                                'if (!agent) return;\n'
+                                                'a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed\n'
                                                 '167 + Math.max(1, n);\n'
+                                                '.on_key_down((e) => {})\n'
+                                                '.child(this.row("terminal", icon))\n'
+                                                'this.agents.filter(a => a.installed)\n'
+                                                '.child("Start an agent")\n'
+                                                '.when(this.failed || this.agents.length === 0, "Checking installed agents…")\n'
                                                 '.child(this.row("space", icon))')
 
     @staticmethod
@@ -55,7 +61,10 @@ class MenuInstallTest(unittest.TestCase):
         self.assertEqual(keys["layout:personal"], {"ctrl-shift-a": "mod.open:switchr-new-menu"})
         self.assertEqual(keys["global"]["f7"], "mod.open:new-menu")
         self.assertEqual(json.loads(self.layout.read_text())["content"]["mod"], "switchr-sheet-tabs")
-        self.assertIn('this.openPersistent()', (self.home / "mods/switchr-new-menu/native-menu.js").read_text())
+        generated = (self.home / "mods/switchr-new-menu/native-menu.js").read_text()
+        for hook in ("this.openPersistent()", "this.remoteKey(e.key, cx)", "this.agentChoices()",
+                     "this.reconnectRows()", "this.useTmux ? this.tmuxTerminal()", "this.modeRow()"):
+            self.assertIn(hook, generated)
 
     def test_concurrent_layout_edit_is_preserved(self):
         def editing(*args):

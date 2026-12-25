@@ -8,7 +8,26 @@ export function helper(...args) {
   return ["sh", "-c", 'exec "$HOME/.local/bin/herdr-safe" "$@"', "herdr-safe", ...args];
 }
 
+// Match by account key, never by position. Login rows have no tmux equivalent
+// and must still go through the original login and duplicate-tab checks.
+export function launchChoices(agents, sessions, useTmux) {
+  if (!useTmux) return agents;
+  if (!sessions) return [];
+  return agents.map(agent => {
+    if (agent.signIn) return agent;
+    const row = sessions.start.find(item => item.key && item.key === agent.key);
+    if (row) return { ...agent, run: row.run, tabName: "tmux · " + agent.name };
+    // Keep its digit reserved but never start an unprotected agent by accident.
+    return { ...agent, run: null, unavailable: true };
+  });
+}
+
+export function detachedTasks(sessions) {
+  return (sessions?.resume ?? []).filter(row => !row.monitor && row.hint !== "Attached");
+}
+
 export function persistentRows(agents, data) {
+  if (!Array.isArray(data?.sessions)) throw new Error("Invalid tmux session list");
   const start = [{ name: "Terminal", run: helper("new", "shell"), hint: "0" }];
   agents.forEach((agent, i) => {
     if (agent.signIn) return;
@@ -16,7 +35,7 @@ export function persistentRows(agents, data) {
     const kind = agent.key === "gemini-antigravity" ? "gemini" : agent.key;
     if (!codex && !["claude", "gemini"].includes(kind) && !(kind === "grok" && data.grok)) return;
     const run = codex ? helper("new", "codex", codex[1]) : helper("new", kind);
-    start.push({ name: agent.name, icon: icons[codex ? "codex" : kind], run, hint: i < 9 ? String(i + 1) : "" });
+    start.push({ key: agent.key, name: agent.name, icon: icons[codex ? "codex" : kind], run, hint: i < 9 ? String(i + 1) : "" });
   });
   const resume = [];
   let monitor;
@@ -27,8 +46,10 @@ export function persistentRows(agents, data) {
     const title = titles[kind] ?? "Codex · " + kind.slice(6);
     const dir = folder.length > 16 ? folder.slice(0, 15) + "…" : folder;
     const name = dir + " / " + title + " · " + id.slice(0, 6);
-    const row = { name, icon: icons[kind.split("-")[0]], monitor: kind === "watch",
-      run: helper("attach", session.name), hint: session.attached ? "Attached" : "" };
+    const label = kind.startsWith("codex-") ? kind.slice(6) : kind === "gemini" ? "Gemini" : title;
+    const shortName = dir.slice(0, 8) + " / " + label.slice(0, 10) + " · " + id.slice(0, 5);
+    const row = { name, shortName, icon: icons[kind.split("-")[0]], monitor: kind === "watch",
+      run: helper(session.attached ? "share" : "attach", session.name), hint: session.attached ? "Attached" : "" };
     if (kind === "watch") {
       monitor = row;
       if (!row.hint) row.hint = "M";

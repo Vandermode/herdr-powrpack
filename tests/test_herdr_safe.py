@@ -69,6 +69,17 @@ class SafeTest(unittest.TestCase):
             for key in ["HC_TERMINAL_ID", "HC_SOCKET", "CODEX_HOME"]:
                 self.assertNotIn(key, os.environ)
 
+    def test_resume_rechecks_for_a_new_client_and_sharing_is_explicit(self):
+        safe = self.safe
+        with patch.object(safe, "sessions", return_value=[{"name": self.name, "attached": True}]), \
+                patch.object(os, "execv", side_effect=SystemExit) as execute:
+            with self.assertRaisesRegex(ValueError, "Already attached"):
+                safe.attach(self.name)
+            execute.assert_not_called()
+            with self.assertRaises(SystemExit):
+                safe.attach(self.name, share=True)
+            execute.assert_called_once_with(safe.TMUX, safe.tmux("attach-session", "-E", "-t", "=" + self.name))
+
     def test_installer_refuses_unrelated_target_before_writing(self):
         with tempfile.TemporaryDirectory() as path:
             self.safe.BIN = Path(path)

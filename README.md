@@ -116,6 +116,8 @@ With the two accounts `main` and `secondary`, **1** starts **Codex · main** and
 the machine's Codex accounts. Grok appears after them when its CLI is installed
 on the selected machine and launches with its own login. A pending account keeps its digit and opens its
 sign-in tab. Other programs are hidden from this launcher.
+Remote Switchr menus default to [persistent sessions](#persistent-sessions-on-a-remote-linux-machine).
+Press **N** in the menu for a standard launch this time. Local launches stay direct.
 The installer preserves any different action you already assigned to the shortcut.
 
 Open the panel with the **Powr Pack** button at the bottom of the sidebar or
@@ -371,11 +373,16 @@ badge and the right-press menu are missing.
 
 #### Persistent sessions on a remote Linux machine
 
-With Switchr enabled, open **+** or **Ctrl+Shift+A** in a remote space and
-press **T**. Choose **0** for a shell or use the same digits as the agent
-menu. Each launch creates a separate tmux session in the space's directory.
-Sign in through the regular menu first. Codex uses the selected account,
-Claude and Gemini (Antigravity) use their Switchr defaults.
+With Switchr enabled, open **+** or **Ctrl+Shift+A** in a remote space.
+Press the agent digit directly or **0** for a shell. Each launch creates
+a separate tmux session in the space's directory. Codex uses the selected
+account. Claude and Gemini (Antigravity) use their Switchr defaults.
+Pending sign-ins open the ordinary login flow. **Ctrl+Shift+T** keeps its
+normal terminal binding.
+
+For one direct launch, press **N** before the agent digit. Reopening the
+menu restores the tmux default. If the helper or program is unavailable,
+the menu requires this explicit choice before launching without protection.
 
 On the Linux host, install the two helpers from this checkout after installing
 remote Switchr. Run `python3 -I scripts/herdr-safe.py install` as the
@@ -389,10 +396,11 @@ changes global tmux options or systemd policy.
 - Detach with **Ctrl+B**, then **D** (default tmux prefix). Close the
   terminal or lose the Herdr holder and the task can keep running.
   Exit the CLI or shell to end the session.
-- Open **+ → T** again and choose the session by folder, program and ID.
-  **R** reconnects the most recently active detached task on that machine.
-  Clicking an attached session shares its terminal with the existing client.
-- **M** starts or reconnects the optional pressure monitor. Stop it with
+- The **+** menu lists detached tasks on this machine. Select a row or
+  press **R** for the most recently active one. The helper checks again
+  for another client before attaching. **T** opens the complete list.
+  Clicking **Attached** there explicitly shares the existing terminal.
+- **T → M** starts or reconnects the optional pressure monitor. Stop it with
   **Ctrl+C**. Every two seconds it samples PSI, memory, disks and the top
   20 processes by RSS for this user. It keeps a minute of history in memory.
   A disappearing Herdr holder or memory PSI full avg10 crossing 50% saves

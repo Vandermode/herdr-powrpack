@@ -1,8 +1,8 @@
 import NativeMenu from "./native-menu.js";
 import { checking, spaces, panes, terminals, knownAgents, exec, shared, run, props, openOverlay, closeOverlay, theme } from "herdr";
 import { div, image, svg } from "gpui-kit";
-import { v_flex } from "gpui-base";
-import { helper, persistentRows } from "./persistent.js";
+import { h_flex, v_flex } from "gpui-base";
+import { detachedTasks, helper, launchChoices, persistentRows } from "./persistent.js";
 import { switchrArgv } from "./switchr-machine.js";
 import { agentMenu, codexAccounts, findLoginTab, hasCodex } from "./accounts.js";
 
@@ -13,8 +13,10 @@ export default class SwitchrMenu extends NativeMenu {
     const space = spaces().find(s => s.active);
     this.spaceId = space?.id;
     const on = space?.machine ?? null;
+    this.machine = on;
     const enabled = shared("powr.modules")?.switchr === true;
     this.remote = Boolean(on && enabled);
+    this.standard = false;
     this.persistent = Boolean(props()?.persistent);
     const launcher = args => switchrArgv(LOCAL_SWITCHR, on, args);
     this.agents = [];
@@ -26,6 +28,9 @@ export default class SwitchrMenu extends NativeMenu {
       return;
     }
     cx.spawn(async cx => {
+      // Fetch the session list in parallel with account discovery. Never expose
+      // provisional direct-launch shortcuts while waiting for the remote check.
+      const lookup = this.remote ? this.listSessions(on) : null;
       // Leave digits unassigned until discovery finishes so an async refresh
       // cannot move an already displayed shortcut to another account.
       let agents = [];
@@ -47,20 +52,96 @@ export default class SwitchrMenu extends NativeMenu {
         }
       }
       this.agents = agentMenu(agents, codex, enabled ? launcher : null);
-      if (this.persistent) {
+      if (lookup) {
+        const data = await lookup;
         try {
-          const [cmd, ...args] = helper("list");
-          const result = await exec(cmd, args, { on, timeout: 8000 });
-          if (result.code !== 0) {
-            this.sessionError = result.stderr.startsWith("herdr-safe: ")
-              ? result.stderr.slice(12, 220).trim() : "Install herdr-safe on this machine and check tmux.";
-          } else {
-            this.sessions = persistentRows(this.failed ? [] : this.agents, JSON.parse(result.stdout));
-          }
-        } catch { this.sessionError = "Cannot reach the remote tmux server."; }
+          if (data !== null) this.sessions = persistentRows(this.failed ? [] : this.agents, data);
+        } catch { this.sessionError = "Invalid response from herdr-safe."; }
       }
       cx.notify();
     });
+  }
+
+  async listSessions(on) {
+    try {
+      const [cmd, ...args] = helper("list");
+      const result = await exec(cmd, args, { on, timeout: 8000 });
+      if (result.code === 0) {
+        const data = JSON.parse(result.stdout);
+        if (Array.isArray(data?.sessions)) return data;
+        throw new Error("Invalid tmux response");
+      }
+      this.sessionError = result.stderr.startsWith("herdr-safe: ")
+        ? result.stderr.slice(12, 220).trim() : "Install herdr-safe on this machine and check tmux.";
+    } catch { this.sessionError = "Cannot reach the remote tmux server."; }
+    return null;
+  }
+
+  get useTmux() { return this.remote && !this.standard; }
+
+  get tasks() { return detachedTasks(this.sessions); }
+
+  get extraHeight() {
+    return this.remote ? 62 + (this.tasks.length ? 32 + this.tasks.length * 31 : 0) : 0;
+  }
+
+  agentChoices() {
+    return launchChoices(this.agents, this.sessions, this.useTmux);
+  }
+
+  toggleMode(cx) {
+    this.standard = !this.standard;
+    cx.notify();
+  }
+
+  openSession(row) {
+    this.launch({ run: row.run, tabName: "tmux · " + row.name }, spaces().find(s => s.active));
+  }
+
+  remoteKey(key, cx) {
+    const k = key.toUpperCase();
+    if (k === "N") {
+      this.toggleMode(cx);
+      return true;
+    }
+    if (k === "T") {
+      closeOverlay(props().overlay);
+      this.openPersistent();
+      return true;
+    }
+    const row = k === "R" ? this.tasks[0] : k === "0" && this.useTmux ? this.sessions?.start[0] : null;
+    if (!row) return false;
+    closeOverlay(props().overlay);
+    this.openSession(row);
+    return true;
+  }
+
+  tmuxTerminal() {
+    const shell = this.sessions?.start[0];
+    return this.row("terminal", svg("icons/shell.svg").size(14).text_color(theme().foreground),
+      "Terminal · tmux", () => this.openSession(shell), shell ? "0" : "", Boolean(shell));
+  }
+
+  modeRow() {
+    const t = theme();
+    return h_flex().id("launch-mode").h(31).px(9).gap(10).rounded(7).items_center().flex_none()
+      .text_color(t.foreground).hover(s => s.bg(t.selected)).on_click((_, cx) => this.toggleMode(cx))
+      .child(svg("icons/shell.svg").size(14).text_color(t.foreground))
+      .child(div().flex_1().child(this.standard ? "Use tmux" : "Use standard launch"))
+      .child(div().text_size(11).text_color(t.dim).child("N"));
+  }
+
+  reconnectRows() {
+    const tasks = this.tasks;
+    if (!tasks.length) return [];
+    return [div().px(9).pt(6).pb(3).text_size(11).text_color(theme().dim).child("Resume on this machine"),
+      ...tasks.map((row, i) => this.row("resume-" + i, this.sessionIcon(row),
+        row.name.length > 26 ? row.shortName : row.name, () => this.openSession(row), row.hint))];
+  }
+
+  sessionIcon(row) {
+    return row.icon ? image("icons/" + row.icon + ".svg").size(14)
+      : svg(row.monitor ? "icons/tmux.svg" : "icons/shell.svg").size(14).text_color(theme().foreground);
   }
 
   openPersistent() {
@@ -78,17 +159,14 @@ export default class SwitchrMenu extends NativeMenu {
     root.child(div().px(9).font_semibold().child("Persistent sessions · tmux"));
     if (!this.sessions) return root.child(label(this.sessionError || "Checking the remote tmux server…"));
     const { start, resume } = this.sessions;
-    const open = row => this.launch({ run: row.run, tabName: "tmux · " + row.name }, spaces().find(s => s.active));
-    const icon = row => row.icon ? image("icons/" + row.icon + ".svg").size(14)
-      : svg(row.monitor ? "icons/tmux.svg" : "icons/shell.svg").size(14).text_color(t.foreground);
     const rows = (group, items) => items.map((row, i) => this.row(group + i,
-      icon(row), row.name, () => open(row), row.hint));
+      this.sessionIcon(row), row.name, () => this.openSession(row), row.hint));
     return root.on_key_down(e => {
       if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
       const row = [...start, ...resume].find(r => r.hint.length === 1 && r.hint === e.key.toUpperCase());
       if (!row) return;
       closeOverlay(props().overlay);
-      open(row);
+      this.openSession(row);
     }).child(label("Ctrl+B then D to detach. Exit the program to end it."))
       .child(v_flex().min_h(0).flex_1().overflow_y_scrollbar()
         .children(rows("start", start))
@@ -101,8 +179,11 @@ export default class SwitchrMenu extends NativeMenu {
   }
 
   launch(agent, space) {
+    if (agent.unavailable || !Array.isArray(agent.run) || !agent.run.length) return;
     const all = spaces();
-    if (space?.id !== this.spaceId || all.find(s => s.active)?.id !== this.spaceId) return;
+    const active = all.find(s => s.active);
+    if (!this.spaceId || space?.id !== this.spaceId || active?.id !== this.spaceId ||
+        (active?.machine ?? null) !== this.machine) return;
     if (agent.signIn) {
       let login;
       try {

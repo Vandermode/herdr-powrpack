@@ -86,10 +86,12 @@ def inside(directory, kind, account):
     os.execv(argv[0], argv)
 
 
-def attach(name):
+def attach(name, *, share=False):
     if SESSION.fullmatch(name):
         for row in sessions():
             if row["name"] == name:
+                if row["attached"] and not share:
+                    raise ValueError("Already attached. Use Persistent sessions to explicitly share this terminal.")
                 # Exact name, no detaching other clients or changing their SSH environment.
                 os.execv(TMUX, tmux("attach-session", "-E", "-t", "=" + name))
     raise ValueError("That session has ended. Reopen Persistent sessions to refresh.")
@@ -141,7 +143,8 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("install")
     actions.add_parser("list")
-    actions.add_parser("attach").add_argument("name")
+    for action in ("attach", "share"):
+        actions.add_parser(action).add_argument("name")
     for action in ("new", "inside"):
         sub = actions.add_parser(action)
         if action == "inside":
@@ -160,8 +163,8 @@ def main():
     check_server()
     if args.action == "list":
         print(json.dumps({"sessions": sessions(), "grok": os.access(BIN / "grok", os.X_OK)}))
-    elif args.action == "attach":
-        attach(args.name)
+    elif args.action in ("attach", "share"):
+        attach(args.name, share=args.action == "share")
     else:
         start(args.kind, args.account)
 
