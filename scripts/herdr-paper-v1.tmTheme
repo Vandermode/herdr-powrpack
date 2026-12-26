@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>name</key><string>Herdr Paper</string>
+  <key>settings</key>
+  <array>
+    <dict>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key><string>#25272c</string>
+        <key>background</key><string>#ffffff</string>
+        <key>selection</key><string>#cfdcf5</string>
+        <key>caret</key><string>#25272c</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Model</string>
+      <key>scope</key><string>entity.name.type, support.type, variable</string>
+      <key>settings</key><dict><key>foreground</key><string>#1d1d1f</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Path</string>
+      <key>scope</key><string>string, markup.underline.link</string>
+      <key>settings</key><dict><key>foreground</key><string>#50545c</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Branch</string>
+      <key>scope</key><string>entity.name.function, entity.name.tag</string>
+      <key>settings</key><dict><key>foreground</key><string>#3f448e</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Activity</string>
+      <key>scope</key><string>keyword.control, keyword</string>
+      <key>settings</key><dict><key>foreground</key><string>#005ac2</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Usage</string>
+      <key>scope</key><string>constant.numeric, constant</string>
+      <key>settings</key><dict><key>foreground</key><string>#00645f</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Limit</string>
+      <key>scope</key><string>constant.language, storage.type</string>
+      <key>settings</key><dict><key>foreground</key><string>#00645f</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Metadata</string>
+      <key>scope</key><string>comment, constant.other</string>
+      <key>settings</key><dict><key>foreground</key><string>#62646b</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Permissions</string>
+      <key>scope</key><string>storage.modifier, keyword.operator</string>
+      <key>settings</key><dict><key>foreground</key><string>#444850</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Title</string>
+      <key>scope</key><string>markup.heading, entity.name.section</string>
+      <key>settings</key><dict><key>foreground</key><string>#1d1d1f</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Added</string>
+      <key>scope</key><string>markup.inserted</string>
+      <key>settings</key><dict><key>foreground</key><string>#176834</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Removed</string>
+      <key>scope</key><string>markup.deleted, invalid</string>
+      <key>settings</key><dict><key>foreground</key><string>#b12532</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Code strings</string>
+      <key>scope</key><string>string.quoted, string.template</string>
+      <key>settings</key><dict><key>foreground</key><string>#94512e</string></dict>
+    </dict>
+    <dict>
+      <key>name</key><string>Code constants</string>
+      <key>scope</key><string>constant.character.escape, constant.other.symbol</string>
+      <key>settings</key><dict><key>foreground</key><string>#7540a5</string></dict>
+    </dict>
+  </array>
+</dict>
+</plist>

@@ -25,7 +25,7 @@ function Test-OriginalTerminal($core, $json) {
     $raw = & $core.File @arguments get $target.Address 2>$null | Out-String
     if ($LASTEXITCODE -ne 0 -or !$raw) { return $false }
     $record = $json.DeserializeObject($raw)
-    return (Test-HerdrTargetRecord $target $record)
+    return (Test-HerdrTargetRecord $target $record $core)
 }
 
 function Open-Thread {

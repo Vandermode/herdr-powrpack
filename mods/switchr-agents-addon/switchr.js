@@ -9,7 +9,8 @@ export function connectedPanes(terminals, panes, agents, records) {
 	for (const t of terminals) {
 		const r = records?.[t.address];
 		if (!r?.persistent || !r.terminalPid || r.terminalPid !== t.pid || t.state !== "live"
-			|| seen.has(t.address) || t.argv?.[3] !== "herdr-safe" || !Object.hasOwn(names, r.kind)) continue;
+			|| seen.has(t.address) || !Object.hasOwn(names, r.kind)) continue;
+		if (!(Array.isArray(t.argv) && t.argv.includes("herdr-safe")) && t.foreground?.name !== "tmux: client") continue;
 		const pane = panes.find(p => p.terminal === t.address);
 		if (!pane || pane.status) continue;
 		seen.add(t.address);
@@ -32,6 +33,18 @@ export function switchrFolderNames(terminals) {
 	return names;
 }
 
+// Match the menu's generated resume label to this exact session. A custom
+// title starting with "tmux · " is still a user title.
+function resumeLabel(row) {
+	const match = /^herdr-([A-Za-z0-9_-]{1,28})--(codex-[a-z0-9][a-z0-9-]{0,23}|claude|gemini)--([a-f0-9]{12})$/.exec(row.persistentSession);
+	if (!match) return null;
+	const [, folder, label, id] = match;
+	if (label !== (row.kind === "codex" ? "codex-" + row.account : row.kind)) return null;
+	const dir = folder.length > 16 ? folder.slice(0, 15) + "…" : folder;
+	const app = row.kind === "codex" ? "Codex · " + row.account : row.kind === "claude" ? "Claude Code" : "Gemini (Antigravity)";
+	return "tmux · " + dir + " / " + app + " · " + id.slice(0, 6);
+}
+
 // Only a matching Switchr launch label may yield to a live thread title.
 // A split tab's name belongs to the whole tab, not to each agent in it.
 export function switchrAgentTitle(agent, tab, many, row, title) {
@@ -41,14 +54,26 @@ export function switchrAgentTitle(agent, tab, many, row, title) {
 	if (agent.pane_name) return agent.pane_name;
 	const name = kind === "gemini" ? "Antigravity" : kind === "codex" ? "Codex" : "Claude";
 	const account = row?.kind === kind && typeof row.account === "string" && row.account;
-	const automatic = value => account && (value === `${name} · ${account}`
+	const persistent = row?.kind === kind && row.persistent === true;
+	const launch = value => account && (value === `${name} · ${account}`
 		|| (kind === "gemini" && value === `Gemini · ${account}`));
-	const generic = value => value === name || value === agent.program?.name;
+	const automatic = value => launch(value) || (persistent && (value === resumeLabel(row)
+		|| (value.startsWith("tmux · ") && (launch(value.slice(7))
+			|| (kind === "claude" && value === "tmux · Claude Code")
+			|| (kind === "gemini" && value === "tmux · Gemini (Antigravity)")))));
+	const generic = value => value === name || value === agent.program?.name || (persistent && value === "tmux");
 	if (!many && tab?.named && tab.name && !generic(tab.name) && !automatic(tab.name)) return tab.name;
 
 	// Herdr strips status marks and rejects paths, program names and shell titles.
 	// Always use this agent, even when a different pane leads its tab.
-	const live = title({ name: "", named: false }, agent);
+	const source = persistent && kind !== "gemini" && typeof row.threadTitle === "string"
+		? { ...agent, title: row.threadTitle } : agent;
+	let live = title({ name: "", named: false }, source);
+	if (persistent && kind === "codex" && typeof row.folder === "string") {
+		const dir = row.folder.split("/").pop();
+		if (dir && live?.endsWith(" | " + dir)) live = live.slice(0, -dir.length - 3).trim();
+		if (live === dir) live = "";
+	}
 	if (live && !generic(live) && !automatic(live)) return live;
 	if (kind === "gemini" && account && typeof row.threadTitle === "string" && row.threadTitle.trim())
 		return row.threadTitle.trim();

@@ -107,6 +107,57 @@ class SafeTest(unittest.TestCase):
             self.safe.tmux("set-option", "-t", "$39", "destroy-unattached", "off"),
             self.safe.tmux("set-option", "-t", "$39", "status", "off")])
 
+    def test_codex_display_is_scoped_to_the_launching_pane_before_exec(self):
+        safe = self.safe
+        for alias in ("main", "secondary"):
+            name = self.name.replace("secondary", alias)
+            target = f"{os.getpid()} $39 {name}\n"
+            colors = "25272c,ffffff" if alias == "main" else "fafafe,101018"
+            with patch.dict(os.environ, TMUX_PANE="%82", HERDR_TMUX_COLORS=colors), patch.object(safe, "check_group"), \
+                    patch.object(safe, "status_pipe"), patch.object(safe, "configure_term"), \
+                    patch.object(subprocess, "check_output", return_value=target), \
+                    patch.object(subprocess, "run") as run, patch.object(os, "execv", side_effect=SystemExit):
+                with self.assertRaises(SystemExit):
+                    safe.inside(os.getcwdb().hex(), "codex", alias)
+                self.assertNotIn("HERDR_TMUX_COLORS", os.environ)
+                fg, bg = colors.split(",")
+                run.assert_called_once_with(safe.tmux(
+                    "set-option", "-t", "$39", "mouse", "on", ";",
+                    "select-pane", "-t", "%82", "-P", f"fg=#{fg},bg=#{bg}"), check=True, timeout=3)
+                run.reset_mock()
+                with self.assertRaises(SystemExit):
+                    safe.inside(os.getcwdb().hex(), "claude", None)
+                run.assert_not_called()
+
+    def test_codex_palette_only_accepts_two_rgb_values(self):
+        for invalid in ["", "bad", "#fff,#000", "123456,abcdef;bad", "123456,abcdef\n", "#{pane_title}"]:
+            self.assertEqual(self.safe.terminal_colors(invalid), "25272c,ffffff")
+        with patch.dict(os.environ, HERDR_TMUX_COLORS="e0E0e0,101010"), patch.object(self.safe, "attach"), \
+                patch.object(subprocess, "check_output", return_value="$18\n") as start, patch.object(subprocess, "run"):
+            self.safe.start("codex", "main")
+            self.assertIn("HERDR_TMUX_COLORS=e0E0e0,101010", start.call_args.args[0])
+            self.safe.start("claude", None)
+            self.assertNotIn("HERDR_TMUX_COLORS=e0E0e0,101010", start.call_args.args[0])
+
+    def test_codex_display_skips_stale_and_unmanaged_targets(self):
+        pid = os.getpid()
+        for pane, target in [("", f"{pid} $39 {self.name}"), ("%8;bad", f"{pid} $39 {self.name}"),
+                             ("%8", f"{pid + 1} $39 {self.name}"), ("%8", f"{pid} mysession {self.name}"),
+                             ("%8", f"{pid} $39 personal"), ("%8", f"{pid} $39 {self.name[:-1]}"),
+                             ("%8", f"{pid} $39 {self.name.replace('secondary', 'main')}"), ("%8", "")]:
+            with patch.dict(os.environ, TMUX_PANE=pane), \
+                    patch.object(subprocess, "check_output", return_value=target), \
+                    patch.object(subprocess, "run") as run:
+                self.safe.configure_codex("secondary")
+                run.assert_not_called()
+
+    def test_display_probe_failure_does_not_block_codex(self):
+        with patch.dict(os.environ, TMUX_PANE="%8"), \
+                patch.object(subprocess, "check_output", side_effect=subprocess.TimeoutExpired("tmux", 3)), \
+                contextlib.redirect_stderr(io.StringIO()) as warnings:
+            self.safe.configure_codex("main")
+        self.assertIn("scrolling or colors", warnings.getvalue())
+
     def test_installer_refuses_unrelated_target_before_writing(self):
         with tempfile.TemporaryDirectory() as path:
             self.safe.BIN = Path(path)
@@ -115,11 +166,61 @@ class SafeTest(unittest.TestCase):
                 self.safe.install()
             self.assertFalse((Path(path) / "herdr-watch").exists())
 
+    def test_paper_theme_is_optional_idempotent_and_leaves_user_files_alone(self):
+        import plistlib
+        with tempfile.TemporaryDirectory() as path, patch.object(Path, "home", return_value=Path(path)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            root = Path(path) / ".codex"
+            root.mkdir()
+            self.safe.install_theme()
+            self.safe.install_theme()
+            theme = root / "themes/herdr-paper-v1.tmTheme"
+            settings = plistlib.loads(theme.read_bytes())["settings"]
+            self.assertEqual(settings[0]["settings"]["background"], "#ffffff")
+            self.assertFalse((root / "config.toml").exists())
+            theme.write_text("personal")
+            with self.assertRaises(ValueError):
+                self.safe.install_theme()
+            self.assertEqual(theme.read_text(), "personal")
+            theme.unlink()
+            theme.symlink_to(root / "elsewhere")
+            with self.assertRaises(ValueError):
+                self.safe.install_theme()
+            self.assertFalse((root / "elsewhere").exists())
+
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux helpers")
 class StatusTest(unittest.TestCase):
     def setUp(self):
         self.s = script("status")
+
+    def test_shared_panes_use_one_optional_query_and_do_not_delay_later_badges(self):
+        def client(line):
+            return dict(pane="%8" if "first" in line else "%9", kind="codex", pid=9, started="4")
+        with patch.object(self.s, "tmux_output", return_value=b"first a\nfirst b\nother c\n"), \
+                patch.object(self.s, "client", client), \
+                patch.object(self.s.time, "monotonic", side_effect=[1, 1.2, 1.9]), \
+                patch.object(self.s, "describe_pane", side_effect=lambda r, n: r.update(threadTitle="Demo")) as read:
+            rows = list(self.s.clients(describe=True))
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual([r.get("threadTitle") for r in rows], ["Demo", "Demo", None])
+            self.assertEqual(len(list(self.s.clients(identify=True))), 3)
+            self.assertEqual(read.call_count, 1)
+
+    def test_only_single_line_titles_from_the_verified_pane_are_metadata(self):
+        name = "herdr-project--claude--abcdef123456"
+        prefix = (name + " %7 44 ").encode()
+        def describe(raw):
+            row = dict(kind="claude", pane="%7", pid=44)
+            with patch.object(self.s, "tmux_output", return_value=raw):
+                self.s.describe_pane(row, name)
+            return row
+        self.assertEqual(describe(prefix + "✳ 检查进度\n".encode())["threadTitle"], "✳ 检查进度")
+        for invalid in (b"", b"\x1b]52;c;bad\x07", b"two\nlines", b"\xff", b"x"*513,
+                        "fake\u202etitle".encode(), self.s.socket.gethostname().encode()):
+            self.assertNotIn("threadTitle", describe(prefix + invalid + b"\n"))
+        for other in (b"other %7 44 ", prefix.replace(b"44", b"45"), prefix.replace(b"%7", b"%8")):
+            self.assertNotIn("threadTitle", describe(other + b"Unrelated\n"))
 
     def test_split_frames_nested_fields_and_no_untrusted_output(self):
         raw = (b"shell text\033]7501;?\033\\"

@@ -58,8 +58,15 @@ export function switchrArgv(local, on, args) {
     : [local, ...args];
 }
 
-export function protectedAccount(kind, alias) {
+export function protectedAccount(kind, alias, palette) {
   if (!["codex", "claude", "gemini"].includes(kind) || typeof alias !== "string"
       || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(alias)) return null;
-  return ["sh", "-c", 'exec "$HOME/.local/bin/herdr-safe" "$@"', "herdr-safe", "new", kind, alias];
+  const cmd = 'exec "$HOME/.local/bin/herdr-safe" "$@"';
+  const colors = [palette?.terminal_foreground ?? palette?.foreground, palette?.background];
+  if (kind === "codex" && colors.every(c => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c))) {
+    // Keep the helper argv compatible with older servers. Never interpolate a theme into shell code.
+    return ["sh", "-c", 'export HERDR_TMUX_COLORS="$1"; shift; ' + cmd, "herdr-safe",
+      colors.map(c => c.slice(1)).join(","), "new", kind, alias];
+  }
+  return ["sh", "-c", cmd, "herdr-safe", "new", kind, alias];
 }

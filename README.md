@@ -409,14 +409,29 @@ changes global tmux options or systemd policy.
   These events can also occur during ordinary restarts. No command lines,
   terminal content or environment variables are logged.
 
-Only new launches through this menu get protection. A host reboot or loss
-of the tmux server still ends these sessions.
+The **+** menu, remote Switchr **Start** button and persistent agent account
+menu protect new launches. Sign-in tabs stay direct. A host reboot or loss
+of the tmux server still ends persistent sessions.
 
 New persistent sessions start at the terminal's reported size and hide
 their own tmux status bar. They use `tmux-256color` when available and
 pass through a truecolor capability advertised by the launching terminal.
 These choices leave global tmux settings alone. Reattaching keeps the
 environment of the original CLI process.
+
+New persistent Codex sessions enable mouse reporting in their own tmux
+session. The wheel scrolls Codex history. Hold **Shift** and drag for a
+Herdr text selection. Full-screen selection covers the visible screen.
+The launcher passes the Herdr foreground and background at startup so tmux
+can answer OSC 10/11. Older menus default to Paper (`#25272c` on white).
+Theme changes and reconnects leave the running CLI's original palette intact.
+
+For the optional white-background preset, run
+`python3 -I scripts/herdr-safe.py install-theme` from this checkout on
+the Linux host. It adds `~/.codex/themes/herdr-paper-v1.tmTheme` without
+editing Codex settings. The managed white-background launcher selects it
+for new Codex processes. Codex uses the same theme for its colored status
+line and code highlighting. Dark and direct launches keep their own theme.
 
 **Agents and notifications.** For a managed single-pane agent, the helper
 uses a per-pane tmux pipe to answer the OSC 7501 capability query and
@@ -427,6 +442,14 @@ tmux sessions have no such pipe. If another program owns the pipe, it is
 left alone. Update both remote Switchr and the desktop Powr and Switchr
 Agents mods along with the helpers.
 
+Separately, Switchr reads the verified Codex or Claude pane title as
+display metadata. The Agents list uses it in place of automatic tmux
+labels and keeps custom names. The latest title can appear in Herdr's
+local shared state. Title checks have a separate time budget and never
+send the title to the terminal. Use Herdr panes for splits. Manually
+splitting a managed tmux window or switching its client to another
+session breaks the one-to-one identity check for accounts and reporting.
+
 Claude can also supply status from its PID-verified session record.
 When Claude parks the interactive session to display a background job,
 the front end may report idle throughout that job. The helper looks for
@@ -435,7 +458,7 @@ in that Claude profile and directory. It accepts the exact name with or
 without Claude's leading `✳ ` marker. Overlapping names or pane titles
 remain ambiguous. It checks the executable, PID,
 start time, job ID and session ID before using the job's reported state.
-The title is a local matching hint. No terminal text is parsed or sent.
+The Claude worker lookup uses the title as a local matching hint.
 A newer busy timestamp from the verified worker starts a turn even when
 the job summary still says the previous turn finished. Explicit prompts
 and errors retain priority. For older interactive sessions without native
@@ -452,7 +475,11 @@ use the installed version of the relay. Other pre-upgrade tabs need a new
 launch for native reporting. The **Connected** row indicates a live program without
 a reliable state, for example during some first-run prompts. Completion
 alerts require an attached Herdr client and a reported turn. Reattaching
-does not replay an old completion.
+does not replay an old completion. Explicitly sharing one session in
+multiple terminals can generate one alert per attached terminal.
+For remote tmux alerts, the Windows listener records the verified session,
+pane and process instance. Clicking the alert checks that identity again.
+When the instance cannot be verified, the alert cannot redirect to it.
 
 To use another account, right-click a reporting agent and select the account.
 Switchr opens a separate persistent tab in the same project and leaves the

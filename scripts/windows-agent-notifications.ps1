@@ -83,14 +83,38 @@ function New-AgentAlert($entry, $address) {
             ForegroundId = $entry.ForegroundId; ForegroundName = $entry.ForegroundName; Agent = $entry.App } }
 }
 
-function Test-HerdrTargetRecord($target, $record) {
+function Get-PersistentInstance($core, $target) {
+    # The same tmux client can switch away from its original session. Resolve
+    # its verified inner process without attaching, typing, or reading titles.
+    if ($target.ForegroundName -cne 'tmux: client' -or !$target.ForegroundId -or
+        $target.Address -cnotmatch '\A([A-Za-z0-9][A-Za-z0-9_.-]{0,63})/(t[0-9a-z]+)\z') { return }
+    $machine = $Matches[1]
+    $terminal = $Matches[2]
+    $arguments = @($core.Arguments) + @('exec','--on',$machine,'--timeout','3','--','.local/bin/herdr-status','targets')
+    try {
+        $raw = & $core.File @arguments 2>$null | Out-String
+        if ($LASTEXITCODE -ne 0 -or !$raw -or $raw.Length -gt 262144) { return }
+        $rows = @((ConvertFrom-Json -InputObject $raw) | Where-Object {
+            $_.address -ceq $terminal -and $_.client -eq $target.ForegroundId -and $_.app -ceq $target.Agent
+        })
+        if ($rows.Count -eq 1 -and $rows[0].instance -cmatch '\A[0-9a-f]{12}:%[0-9]+:[0-9]+:[0-9]+\z') {
+            return [string]$rows[0].instance
+        }
+    } catch { return }
+}
+
+function Test-HerdrTargetRecord($target, $record, $core) {
     if ($record.state -ne 'live' -or $record.address -cne $target.Address -or
         $record.created_ms -ne $target.Created -or $record.pid -ne $target.ProcessId) { return $false }
     if ($target.Agent -and $target.Agent -ne $record.status.app) { return $false }
     # A single terminal shell can successively run different agent sessions.
     # Its root PID alone does not identify the agent that sent the notification.
-    return ($target.ForegroundId -and $target.ForegroundId -eq $record.foreground.pid -and
-        $target.ForegroundName -eq $record.foreground.name)
+    if (!$target.ForegroundId -or $target.ForegroundId -ne $record.foreground.pid -or
+        $target.ForegroundName -ne $record.foreground.name) { return $false }
+    if ($target.ForegroundName -ceq 'tmux: client' -and $target.Address.Contains('/')) {
+        return ($target.Instance -and $target.Instance -ceq (Get-PersistentInstance $core $target))
+    }
+    return $true
 }
 
 function Update-TerminalRecord($terminals, $record, [switch]$NewTerminal) {
@@ -253,6 +277,10 @@ function Watch-HerdrAgents {
                                         $target.ForegroundName = $latest.foreground.name
                                     }
                                 }
+                            }
+                            if ($target.ForegroundName -ceq 'tmux: client' -and $target.Address.Contains('/')) {
+                                $target.Instance = Get-PersistentInstance $core $target
+                                if (!$target.Instance) { $completion.Target = $null }
                             }
                             Show-HerdrNotification $notifier $completion
                         }

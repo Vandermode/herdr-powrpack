@@ -540,6 +540,42 @@ class DaemonProfileTests(unittest.TestCase):
 
 
 class WhichTests(unittest.TestCase):
+    def test_verified_account_keeps_its_own_title_and_session(self):
+        client = dict(kind="codex", address="t2", pid=41, started="A", client=35, birth="B",
+                      threadTitle="Investigate resize", session="herdr-project--codex-main--012345abcdef")
+        info = {"state":"live", "address":"t2", "pid":30, "status":{"app":"codex","state":"idle"},
+                "foreground":{"name":"tmux: client","pid":35}}
+        with patch.object(switchr, "_job", side_effect=lambda pid: (pid, "A" if pid == 41 else "B")), \
+                patch.object(switchr, "account_of", return_value=None):
+            row = switchr._persistent_account(info, client)
+            self.assertEqual(row["threadTitle"], client["threadTitle"])
+            self.assertEqual(row["persistentSession"], client["session"])
+            self.assertIsNone(switchr._persistent_account(info, dict(client, started="stale")))
+            self.assertIsNone(switchr._persistent_account(info, dict(client, address="other")))
+
+    def test_paper_theme_is_a_fixed_display_override_after_validation(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(switchr, "main_home", return_value=Path(path)), \
+                patch.object(switchr, "account", return_value={"name":"main","main":True}), \
+                patch.object(switchr, "launch_argv", side_effect=lambda k,n,a: ({},["codex",*a])), \
+                patch.object(switchr, "validate_profile", return_value=({},None)) as validate, \
+                patch.dict(os.environ, SWITCHR_REMOTE="1", HERDR_CODEX_PAPER="1"):
+            theme = Path(path) / "themes/herdr-paper-v1.tmTheme"
+            flag = 'tui.theme="herdr-paper-v1"'
+            def args():
+                argv, env, _ = switchr.prepare_agent("codex", "main", ["--no-daemon"])
+                self.assertNotIn("HERDR_CODEX_PAPER", env)
+                self.assertEqual(validate.call_args.args[3], ["--no-daemon"])
+                self.assertIn('model_provider="openai"', argv)
+                return argv
+            self.assertNotIn(flag, args())
+            theme.parent.mkdir()
+            theme.touch()
+            self.assertIn(flag, args())
+            os.environ["HERDR_CODEX_PAPER"] = "other"
+            self.assertNotIn(flag, args())
+            os.environ.update(SWITCHR_REMOTE="0", HERDR_CODEX_PAPER="1")
+            self.assertNotIn(flag, args())
+
     def test_remote_rollout_requires_matching_recorded_id(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "rollout.jsonl"

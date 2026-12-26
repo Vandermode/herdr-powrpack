@@ -62,18 +62,55 @@ def client(line):
                 pid=int(pid), started=started, kind=kind, alias=match[2])
 
 
-def tmux_output(*args):
+def tmux_output(*args, timeout=3):
     env = dict(os.environ)
     for key in ("TMUX", "TMUX_TMPDIR"):
         env.pop(key, None)
-    return subprocess.run([TMUX, "-N", *args], check=True, capture_output=True, env=env, timeout=3).stdout
+    return subprocess.run([TMUX, "-N", *args], check=True, capture_output=True, env=env, timeout=timeout).stdout
 
 
-def clients():
-    for line in tmux_output("list-clients", "-F", FORMAT).decode(errors="replace").splitlines():
+def describe_pane(row, name):
+    """Read display metadata only for the already verified Switchr client.
+
+    Keep titles out of list-clients' line protocol and the terminal relay.
+    A disappearing pane or malformed title must not hide a valid badge.
+    """
+    pane = row["pane"]
+    if row["kind"] not in ("claude", "codex"):
+        return
+    try:
+        raw = tmux_output("display-message", "-pt", pane,
+                          "#{session_name} #{pane_id} #{pane_pid} #{pane_title}", timeout=.2)
+        prefix = f"{name} {pane} {row['pid']} ".encode()
+        if not raw.startswith(prefix) or len(raw) > len(prefix) + 2049:
+            return
+        title = raw[len(prefix):].removesuffix(b"\n").decode()
+        if (0 < len(title) <= 512 and title.isprintable() and title.strip()
+                and title.strip() != socket.gethostname()):
+            row["threadTitle"] = title.strip()
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        pass
+
+
+def clients(*, describe=False, identify=False):
+    listing = tmux_output("list-clients", "-F", FORMAT).decode(errors="replace").splitlines()
+    # Keep optional metadata comfortably within Switchr's 5s helper timeout.
+    deadline = time.monotonic() + .65 if describe else 0
+    cache = {}
+    for line in listing:
         with contextlib.suppress(OSError, ValueError, IndexError):
             row = client(line)
             if row:
+                if describe or identify:
+                    name = line.split(" ", 1)[0]
+                    row["session"] = name
+                if describe:
+                    key = name, row["pane"], row["pid"], row["started"]
+                    if key not in cache and time.monotonic() < deadline:
+                        describe_pane(row, name)
+                        cache[key] = row.get("threadTitle")
+                    if cache.get(key):
+                        row["threadTitle"] = cache[key]
                 yield row
 
 
@@ -508,6 +545,7 @@ def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("clients")
+    sub.add_parser("targets")
     sub.add_parser("repair")
     for action in ("pipe", "follow"):
         cmd = sub.add_parser(action)
@@ -516,7 +554,12 @@ def main():
         cmd.add_argument("kind", choices=APPS)
     args = parser.parse_args()
     if args.action == "clients":
-        print(json.dumps(list(clients())))
+        print(json.dumps(list(clients(describe=True))))
+    elif args.action == "targets":
+        # Notification checks need an instance identity, never the title.
+        print(json.dumps([dict(address=c["address"], client=c["client"], app=APPS[c["kind"]],
+                              instance=f"{c['session'][-12:]}:{c['pane']}:{c['pid']}:{c['started']}")
+                          for c in clients(identify=True)]))
     elif args.action == "repair":
         repair()
     elif re.fullmatch(r"\d+", args.pane) and args.pid > 1:

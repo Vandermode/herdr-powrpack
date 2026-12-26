@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { agentCopyOptions, protectedAccount, switchrArgv, terminalRoute } from "../mods/powr/switchr-machine.js";
 
+test("a verified Herdr palette is data only for persistent Codex", () => {
+  const palette = { terminal_foreground: "#25272c", foreground: "#abcdef", background: "#ffffff" };
+  const args = protectedAccount("codex", "secondary", palette);
+  assert.deepEqual(args.slice(3), ["herdr-safe", "25272c,ffffff", "new", "codex", "secondary"]);
+  assert.equal(args[2].includes("25272c"), false);
+  assert.deepEqual(protectedAccount("claude", "main", palette), protectedAccount("claude", "main"));
+  for (const background of ["#fff", "#ffffff; bad", "#(cmd)", null])
+    assert.deepEqual(protectedAccount("codex", "main", { ...palette, background }), protectedAccount("codex", "main"));
+});
+
 test("another persistent account starts independently without interacting with the running CLI", () => {
   for (const kind of ["codex", "claude", "gemini"]) {
     assert.deepEqual(protectedAccount(kind, "secondary").slice(3), ["herdr-safe", "new", kind, "secondary"]);

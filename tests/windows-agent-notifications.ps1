@@ -49,6 +49,17 @@ if (Test-HerdrTargetRecord $target $record) { throw 'A new agent running in the 
 $record.foreground.pid = 310
 $record.address = 't1'
 if (Test-HerdrTargetRecord $target $record) { throw 'An address on another machine must not match.' }
+& {
+    function Get-PersistentInstance($core, $target) { return $core.Instance }
+    $current = @{ Instance = '123456abcdef:%45:310:107' }
+    $record.address = $target.Address
+    $target.ForegroundName = $record.foreground.name = 'tmux: client'
+    if (Test-HerdrTargetRecord $target $record $current) { throw 'Missing tmux identity accepted.' }
+    $target.Instance = $current.Instance
+    if (!(Test-HerdrTargetRecord $target $record $current)) { throw 'Original tmux target rejected.' }
+    $current.Instance = '123456abcdef:%45:310:109'
+    if (Test-HerdrTargetRecord $target $record $current) { throw 'Reused tmux PID accepted.' }
+}
 Write-Output 'Windows input and completion event checks passed.'
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ("Herdr notification " + [Guid]::NewGuid().ToString('N'))

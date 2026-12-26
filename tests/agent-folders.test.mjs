@@ -14,6 +14,8 @@ test("verified live tmux panes can be focused before a report without inventing 
   const rows = connectedPanes([term], [pane], [], records);
   assert.equal(rows[0].pane, "p1");
   assert.equal(rows[0].status, undefined);
+  const wrapped = { ...term, argv:["sh","-c","wrapper","sh",...term.argv] };
+  assert.equal(connectedPanes([wrapped],[pane],[],records).length,1);
   assert.deepEqual(connectedPanes([term], [pane], [{address}], records), []);
   assert.deepEqual(connectedPanes([term], [pane], [], {"other/t1":records[address]}), []);
   for (const change of [{state:"finished"}, {pid:46}, {argv:["bash"]}])
@@ -24,6 +26,27 @@ const live = (tab, agent) => tab.named ? tab.name : agent.title || tab.name;
 const codex = { app: 'codex', title: 'Audit launch flow', program: { name: 'Codex' } };
 const auto = { named: true, name: 'Codex · main' };
 const main = { kind: 'codex', account: 'main' };
+
+test("verified tmux thread titles replace automatic labels but respect manual names and accounts", () => {
+  const row = { ...main, persistent:true, threadTitle:"Find regression", persistentSession:"herdr-project--codex-main--012345abcdef" };
+  const tab = { named:true, name:"tmux · Codex · main" };
+  const resolved = (name, record=row) => switchrAgentTitle(codex, {...tab,name}, false, record, live);
+  assert.equal(resolved(tab.name), row.threadTitle);
+  assert.equal(resolved(tab.name, {...row,folder:"/tmp/demo",threadTitle:"Fix tests | demo"}),"Fix tests");
+  assert.equal(resolved(tab.name, {...row,folder:"/tmp/demo",threadTitle:"demo"}),"Codex");
+  assert.equal(resolved("tmux · project / Codex · main · 012345"), row.threadTitle);
+  for (const name of ["tmux · project / Codex · main · 112345", "tmux · Design", "tmux · Codex · secondary"])
+    assert.equal(resolved(name), name);
+  for (const record of [main, {...row,kind:"claude"}, {...row,account:"secondary"}])
+    assert.equal(resolved(tab.name, record), tab.name);
+  assert.equal(switchrAgentTitle({...codex,pane_name:"Manual"},tab,false,row,live),"Manual");
+  const claude = {app:"claude-code",program:{name:"Claude Code"}};
+  const cr = {kind:"claude",persistent:true,account:"main",threadTitle:"Fix tests"};
+  for (const name of ["tmux · Claude Code","tmux · Claude · main"])
+    assert.equal(switchrAgentTitle(claude,{named:true,name},false,cr,live), cr.threadTitle);
+  assert.equal(switchrAgentTitle({app:"antigravity"},{named:true,name:"tmux · Gemini (Antigravity)"},
+    false,{...cr,kind:"gemini"},live), cr.threadTitle);
+});
 
 test('only matching automatic launch names give way to thread titles', () => {
 	assert.equal(switchrAgentTitle(codex, auto, false, main, live), codex.title);

@@ -111,6 +111,38 @@ def configure_term():
         pass  # Keep the server's terminfo on minimal installations.
 
 
+def terminal_colors(value):
+    # Herdr Paper defaults for older launchers. Only allow two RGB values.
+    return value if re.fullmatch(r"[0-9a-fA-F]{6},[0-9a-fA-F]{6}", value) else "25272c,ffffff"
+
+
+def configure_codex(account):
+    # Configure the new pane before Codex probes tmux. Reattaching must not
+    # reset a running terminal or change options on an unrelated session.
+    fg, bg = terminal_colors(os.environ.pop("HERDR_TMUX_COLORS", "")).split(",")
+    os.environ.pop("HERDR_CODEX_PAPER", None)
+    pane = os.environ.get("TMUX_PANE", "")
+    if not re.fullmatch(r"%[0-9]+", pane):
+        return
+    try:
+        fields = subprocess.check_output(tmux("display-message", "-pt", pane,
+            "#{pane_pid} #{session_id} #{session_name}"), text=True, timeout=3).strip().split()
+        if len(fields) != 3 or fields[0] != str(os.getpid()) or not re.fullmatch(r"\$[0-9]+", fields[1]):
+            return
+        match = SESSION.fullmatch(fields[2])
+        if not match or match[2] != "codex-" + account:
+            return
+        # Fullscreen Codex checks the session mouse option. Older tmux
+        # needs explicit pane colors to answer the OSC 10/11 queries.
+        subprocess.run(tmux("set-option", "-t", fields[1], "mouse", "on", ";",
+                            "select-pane", "-t", pane, "-P", f"fg=#{fg},bg=#{bg}"),
+                       check=True, timeout=3)
+        if bg.lower() == "ffffff":
+            os.environ["HERDR_CODEX_PAPER"] = "1"
+    except (OSError, subprocess.SubprocessError):
+        print("Could not configure Codex scrolling or colors.", file=sys.stderr)
+
+
 def inside(directory, kind, account):
     # Recheck inside the new pane in case the server changed since discovery.
     check_group("self")
@@ -119,6 +151,8 @@ def inside(directory, kind, account):
     os.environ["PATH"] = f"{BIN}:/usr/local/bin:/usr/bin:/bin"
     os.environ["PWD"] = os.getcwd()
     configure_term()
+    if kind == "codex":
+        configure_codex(account)
     for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "SWITCHR_AGY_PROFILE",
                 "HC_TERMINAL", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HC_SESSION", "HC_SCOPE"):
         os.environ.pop(key, None)
@@ -163,13 +197,40 @@ def start(kind, account):
     args = ["/usr/bin/python3", "-I", str(Path(__file__).resolve()), "inside", os.getcwdb().hex(), kind]
     if account:
         args.append(account)
+    display = display_options()
+    if kind == "codex":
+        colors = terminal_colors(os.environ.get("HERDR_TMUX_COLORS", ""))
+        display.extend(["-e", "HERDR_TMUX_COLORS=" + colors])
     sid = subprocess.check_output(tmux("new-session", "-d", "-E", "-P", "-F", "#{session_id}",
-                                      *display_options(), "-s", name, *args), text=True, timeout=8).strip()
+                                      *display, "-s", name, *args), text=True, timeout=8).strip()
     if not re.fullmatch(r"\$\d+", sid):
         raise ValueError("tmux did not return a session ID.")
     subprocess.run(tmux("set-option", "-t", sid, "destroy-unattached", "off"), check=True, timeout=5)
     subprocess.run(tmux("set-option", "-t", sid, "status", "off"), check=True, timeout=5)
     attach(name)
+
+
+def install_theme():
+    """Install only the optional theme. Leave Codex config and logins untouched."""
+    source = Path(__file__).resolve().with_name("herdr-paper-v1.tmTheme")
+    data = source.read_bytes()
+    root = Path.home() / ".codex"
+    folder = root / "themes"
+    if root.is_symlink() or not root.is_dir() or root.stat().st_uid != os.getuid():
+        raise ValueError("Install the theme from the Codex account owner’s home.")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    target = folder / source.name
+    if folder.is_symlink() or folder.stat().st_uid != os.getuid() or target.is_symlink():
+        raise ValueError("Unexpected Codex theme path.")
+    with tempfile.NamedTemporaryFile(dir=folder) as out:
+        out.write(data)
+        out.flush()
+        try:
+            os.link(out.name, target)
+        except FileExistsError:
+            if not target.is_file() or target.read_bytes() != data:
+                raise ValueError("A different Codex theme already uses that name.")
+    print(target)
 
 
 def install():
@@ -198,6 +259,7 @@ def main():
     parser = argparse.ArgumentParser()
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("install")
+    actions.add_parser("install-theme")
     actions.add_parser("list")
     for action in ("attach", "share"):
         actions.add_parser(action).add_argument("name")
@@ -208,6 +270,9 @@ def main():
         sub.add_argument("kind")
         sub.add_argument("account", nargs="?")
     args = parser.parse_args()
+    if args.action == "install-theme":
+        install_theme()
+        return
     if args.action == "install":
         install()
         return

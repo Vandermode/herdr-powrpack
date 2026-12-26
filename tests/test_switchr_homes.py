@@ -190,10 +190,19 @@ class RealCliTests(unittest.TestCase):
             switchr.prepare_home("claude", home)
             changes, _ = switchr.launch_argv("claude", "t", [])
             env = {**os.environ, **{k: v for k, v in changes.items() if v}}
-            out = subprocess.run(["claude", "auth", "status"], env=env, capture_output=True,
+            self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(home))
+            self.assertFalse((home / ".claude.json").exists())
+            out = subprocess.run(["claude", "auth", "status"], cwd=root, env=env, capture_output=True,
                                  text=True, timeout=60)
             status = json.loads(out.stdout)
-            self.assertEqual(status["configDirectory"], str(home))
+            if "configDirectory" in status:
+                self.assertEqual(status["configDirectory"], str(home))
+            else:
+                # Claude 2.1.47 omits configDirectory. Check where it actually
+                # initialized its config in this otherwise empty sandbox.
+                self.assertTrue((home / ".claude.json").is_file())
+                self.assertFalse((root / "home/.claude.json").exists())
+                self.assertFalse((root / "home/.claude/.claude.json").exists())
             self.assertIs(status["loggedIn"], False)
 
 

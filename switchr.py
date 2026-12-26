@@ -1075,6 +1075,12 @@ def prepare_agent(kind, name, args, *, shareable=False, moving=False):
                 env = RelayProfile(env)
             endpoints["openai_base_url"] = start_relay(*proxy, env)
         argv[1:1] = codex_profile_flags(endpoints)
+        # Only the managed white-background launcher opts into this local
+        # display preset. No caller-provided -c flag passes profile validation.
+        if (env.pop("HERDR_CODEX_PAPER", None) == "1" and os.environ.get("SWITCHR_REMOTE") == "1"
+                and not shareable and not moving and args == ["--no-daemon"]
+                and (main_home("codex") / "themes" / "herdr-paper-v1.tmTheme").is_file()):
+            argv[1:1] = ["-c", 'tui.theme="herdr-paper-v1"']
     if kind == "claude":
         status = claude_profile_status(_claude_auth_status(entry.get("home")))
         if moving and not status["loggedIn"]:
@@ -1490,6 +1496,10 @@ def _persistent_account(info, client):
             return None
         base = {"kind": kind, "persistent": True, "terminalPid": info.get("pid"),
                 "state": (info.get("status") or {}).get("state")}
+        if client.get("session"):
+            base["persistentSession"] = client["session"]
+        if kind in ("codex", "claude") and client.get("threadTitle"):
+            base["threadTitle"] = client["threadTitle"]
         if kind == "grok":
             return base
         current = account_of(pid, kind)

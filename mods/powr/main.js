@@ -452,7 +452,8 @@ export default class Powr extends View {
           .map(a => terminalRoute(a.address)?.on).filter(Boolean);
         // A CLI may not have completed the status handshake yet.
         for (const term of terminals()) {
-          if (term.state === "live" && term.argv?.[3] === "herdr-safe") {
+          if (term.state === "live" && ((Array.isArray(term.argv) && term.argv.includes("herdr-safe"))
+              || term.foreground?.name === "tmux: client")) {
             const on = terminalRoute(term.address)?.on;
             if (on) remotes.push(on);
           }
@@ -855,7 +856,10 @@ export default class Powr extends View {
   }
 
   accountTab(args, name) {
-    const argv = switchrArgv(SWITCHR, this.accountMachine, args);
+    const persistent = this.accountMachine && args[0] === "run";
+    const argv = persistent ? protectedAccount(args[1], args[2], theme()) : switchrArgv(SWITCHR, this.accountMachine, args);
+    if (!argv) return;
+    if (persistent) name = "tmux · " + name;
     if (this.accountSpace) run("tab.new", { space: this.accountSpace.id, name, argv });
     else run("space.new", { machine: this.accountMachine ?? "", tab: name, argv });
     const overlay = props()?.overlay;
@@ -1046,7 +1050,7 @@ export default class Powr extends View {
       const source = agents().find(a => a.address === this.address && a.pane === props()?.pane);
       const space = source && spaces().find(s => s.id === source.space);
       const term = terminals().find(t => t.address === this.address && t.state === "live");
-      const argv = protectedAccount(this.agent.kind, name);
+      const argv = protectedAccount(this.agent.kind, name, theme());
       if (!argv || !term || !this.agent.terminalPid || term.pid !== this.agent.terminalPid
           || !this.route?.on || space?.machine !== this.route.on || source.app !== props().app) {
         this.menuNote = "The original session changed. Reopen the account menu.";

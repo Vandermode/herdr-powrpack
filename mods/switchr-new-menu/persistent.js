@@ -26,7 +26,7 @@ export function detachedTasks(sessions) {
   return (sessions?.resume ?? []).filter(row => !row.monitor && row.hint !== "Attached");
 }
 
-export function persistentRows(agents, data) {
+export function persistentRows(agents, data, codexLaunch = alias => helper("new", "codex", alias)) {
   if (!Array.isArray(data?.sessions)) throw new Error("Invalid tmux session list");
   const start = [{ name: "Terminal", run: helper("new", "shell"), hint: "0" }];
   agents.forEach((agent, i) => {
@@ -34,7 +34,7 @@ export function persistentRows(agents, data) {
     const codex = /^switchr-codex-([a-z0-9][a-z0-9-]{0,23})$/.exec(agent.key);
     const kind = agent.key === "gemini-antigravity" ? "gemini" : agent.key;
     if (!codex && !["claude", "gemini"].includes(kind) && !(kind === "grok" && data.grok)) return;
-    const run = codex ? helper("new", "codex", codex[1]) : helper("new", kind);
+    const run = codex ? codexLaunch(codex[1]) : helper("new", kind);
     start.push({ key: agent.key, name: agent.name, icon: icons[codex ? "codex" : kind], run, hint: i < 9 ? String(i + 1) : "" });
   });
   const resume = [];

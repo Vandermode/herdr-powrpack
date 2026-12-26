@@ -3,7 +3,7 @@ import { checking, spaces, panes, terminals, knownAgents, exec, shared, run, pro
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { detachedTasks, helper, launchChoices, persistentRows } from "./persistent.js";
-import { switchrArgv } from "./switchr-machine.js";
+import { protectedAccount, switchrArgv } from "./switchr-machine.js";
 import { agentMenu, codexAccounts, findLoginTab, hasCodex } from "./accounts.js";
 
 const LOCAL_SWITCHR = "herdr-switchr";
@@ -55,7 +55,8 @@ export default class SwitchrMenu extends NativeMenu {
       if (lookup) {
         const data = await lookup;
         try {
-          if (data !== null) this.sessions = persistentRows(this.failed ? [] : this.agents, data);
+          if (data !== null) this.sessions = persistentRows(this.failed ? [] : this.agents, data,
+            alias => protectedAccount("codex", alias, theme()));
         } catch { this.sessionError = "Invalid response from herdr-safe."; }
       }
       cx.notify();
