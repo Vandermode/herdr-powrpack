@@ -128,11 +128,13 @@ export class SessionClose {
   }
 
   render(cx) {
-    const t = theme(), r = this.req;
+    const t = theme(), r = this.req, canEnd = this.state === "ready";
     const button = (id, label, click, danger = false) => h_flex().id(id).h(32).px(12).rounded(7)
       .items_center().cursor_pointer().border(1).border_color(t.border)
       .text_color(danger ? t.blocked : t.foreground).hover(s => s.bg(t.hover))
-      .accessibility_label(label).on_click((_e, cx) => click(cx)).child(label);
+      .accessibility_label(danger ? label + " (Enter)" : label).on_click((_e, cx) => click(cx)).child(label)
+      .when(danger, el => el.gap(7).child(div().px(4).rounded(4).bg(t.selected)
+        .text_color(t.muted).text_size(11).child("Enter")));
     const text = {
       checking: "Checking the remote session…",
       ready: "End session closes tmux and its foreground CLI. Saved history stays on disk.",
@@ -145,14 +147,19 @@ export class SessionClose {
     if (this.state !== "ending") {
       buttons.child(button("cancel", this.state === "failed" ? "Dismiss" : "Cancel", () => this.exit()))
         .child(div().flex_1());
-      if (this.state === "ready") buttons.child(button("end", "End session", cx => this.end(cx), true));
+      if (canEnd) buttons.child(button("end", "End session", cx => this.end(cx), true));
       // Keep the non-destructive target under the pointer throughout lookup.
       if (this.state !== "failed") buttons.child(button("keep", r.multiple ? "Close tab" : "Keep running", () => this.keep()));
     }
     return v_flex().id("session-close").w_full().p(18).gap(10).track_focus(this.focus)
       .bg(t.popover).text_color(t.foreground).text_size(13)
       .on_key_down((e, cx) => {
-        if (e.key === "escape") {
+        if (e.key === "enter") {
+          cx.stop_propagation();
+          // Only the visible End action can be confirmed. Never queue a press
+          // during lookup or accept repeats from the menu that opened us.
+          if (canEnd && !e.is_held && !Object.values(e.modifiers).some(Boolean)) this.end(cx);
+        } else if (e.key === "escape") {
           cx.stop_propagation();
           if (this.state !== "ending") this.exit();
         }

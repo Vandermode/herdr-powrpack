@@ -17,7 +17,9 @@ function fixture(kind = "codex") {
   const token = "a".repeat(64);
   const calls = [], commands = [], dialogs = [], warnings = [], pending = [], buttons = {};
   let reply = async ended => ({ code: 0, stdout: JSON.stringify({ session, kind, token, ended }) });
+  let keyDown, stopped = 0;
   const ctx = {
+    stop_propagation() { stopped++; },
     focus_handle: () => ({ focus() {} }), notify() {},
     spawn(f) { pending.push(f(ctx)); }
   };
@@ -26,6 +28,7 @@ function fixture(kind = "codex") {
     const node = new Proxy({}, { get: (_, k) => (...args) => {
       if (k === "id") id = args[0];
       if (k === "on_click") buttons[id] = () => args[0]({}, ctx);
+      if (k === "on_key_down") keyDown = args[0];
       if (k === "when" && args[0]) args[1](node);
       return node;
     } });
@@ -49,9 +52,53 @@ function fixture(kind = "codex") {
     request();
     return new api.SessionClose(dialogs.at(-1).props, ctx);
   }
-  return { tab, term, pane, space, commands, dialogs, calls, record, ctx, warnings, buttons,
+  function press(key = "enter", modifiers = {}, is_held = false) {
+    const before = stopped;
+    keyDown({ key, modifiers, is_held }, ctx);
+    assert.equal(stopped, before + 1);
+  }
+  return { tab, term, pane, space, commands, dialogs, calls, record, ctx, warnings, buttons, press,
     request, open, api, next: () => pending.shift(), setReply: f => { reply = f; } };
 }
+
+test("plain Enter confirms a visible End once, with the same checks as a click", async () => {
+  for (const kind of ["codex", "claude", "gemini"]) {
+    const f = fixture(kind);
+    const d = f.open();
+    d.render(f.ctx);
+    f.press();
+    await f.next();
+    f.press(); // The verified button hasn't rendered yet.
+    d.render(f.ctx);
+    f.press("enter", {}, true);
+    for (const key of ["shift", "control", "alt", "platform", "function"]) f.press("enter", { [key]: true });
+    assert.equal(f.calls.length, 1);
+    f.press();
+    f.press();
+    f.buttons.end();
+    assert.equal(d.state, "ending");
+    await f.next();
+    assert.deepEqual(f.calls.map(c => c[1][3]), ["close-info", "end"]);
+    assert.deepEqual(f.commands, [["tab.close", { id: f.tab.id }]]);
+  }
+});
+
+test("Escape, a changed client, and failed verification never let Enter end a session", async () => {
+  for (const mode of ["cancel", "changed", "shared", "split", "failed"]) {
+    const f = fixture();
+    if (mode === "split") f.tab.panes = 2;
+    if (mode === "shared") f.setReply(() => ({ code: 1 }));
+    if (mode === "failed") f.setReply(() => { throw Error("offline"); });
+    const d = f.open();
+    await f.next();
+    d.render(f.ctx);
+    if (mode === "cancel") f.press("escape");
+    if (mode === "changed") f.term.foreground.pid++;
+    f.press();
+    assert.ok(f.calls.every(c => c[1][3] === "close-info"));
+    assert.deepEqual(f.commands, []);
+  }
+});
 
 test("Cancel, keeping a session and direct tabs never call end", async () => {
   const f = fixture();

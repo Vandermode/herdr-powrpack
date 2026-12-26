@@ -395,7 +395,8 @@ changes global tmux options or systemd policy.
 
 - With the Switchr sheet tabs, use **×**, right-click **Close** or the
   standard tab-close shortcut (**Ctrl+Shift+W**, **Cmd+W** on macOS).
-  **End session** closes that agent's tmux pane and waits for its foreground
+  When **End session** appears, press **Enter** or click it. **Esc** cancels.
+  Ending closes that agent's tmux pane and waits for its foreground
   CLI to exit. This can interrupt work. Saved conversations remain available.
   Separate Claude background jobs may continue. **Keep running** closes the
   tab but leaves the process running, including any conversation lock it owns.
