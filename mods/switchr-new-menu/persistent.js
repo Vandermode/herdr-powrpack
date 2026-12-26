@@ -50,6 +50,10 @@ export function persistentRows(agents, data, codexLaunch = alias => helper("new"
     const shortName = dir.slice(0, 8) + " / " + label.slice(0, 10) + " · " + id.slice(0, 5);
     const row = { name, shortName, icon: icons[kind.split("-")[0]], monitor: kind === "watch",
       run: helper(session.attached ? "share" : "attach", session.name), hint: session.attached ? "Attached" : "" };
+    if (!session.attached && typeof session.threadTitle === "string" && session.threadTitle.length <= 512 &&
+        !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(session.threadTitle)) {
+      row.threadTitle = session.threadTitle.trim();
+    }
     if (kind === "watch") {
       monitor = row;
       if (!row.hint) row.hint = "M";

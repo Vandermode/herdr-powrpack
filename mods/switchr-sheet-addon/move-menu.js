@@ -2,6 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { spaces, panes, theme, shared, setShared, openOverlay, closeOverlay, run, exec, notify } from "herdr";
 import worker from "./move-worker.js";
+import { requestTabClose } from "./session-close.js";
 
 const DRAG = "powr.tabDrag";
 const MOD = "switchr-sheet-tabs";
@@ -139,7 +140,10 @@ export class MoveMenu {
       ["Rename", "square-pen", act("tab.rename", { id: r.tab })],
       ["New tab", "plus", act("tab.new", { space: r.source })],
       ["Move to Space", "folder", cx => this.pageTo("spaces", cx), "›"],
-      ["Close", "x", act("tab.close", { id: r.tab }), "", true],
+      ["Close", "x", () => {
+        this.exit();
+        requestTabClose(r.machine, r.source, r.tab, r.terminals);
+      }, "", true],
     ];
     if (this.page === "last") return [
       ["Cancel", "x", () => this.exit()],

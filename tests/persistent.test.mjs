@@ -64,3 +64,13 @@ test("exclude unrelated and malformed names and unsupported launchers", () => {
   assert.deepEqual(start.map(row => row.hint), ["0", "M"]);
   assert.deepEqual(resume, []);
 });
+
+test("titles distinguish detached sessions but never reach executable arguments or the tab name", () => {
+  const name = "herdr-test--codex-main--abcd01234567";
+  for (const title of ["Research · test", "x\ny", "title\u202eevil", " \t ", "a".repeat(513)]) {
+    const { resume: [row] } = persistentRows([], { sessions: [{ name, attached: false, threadTitle: title }] });
+    assert.equal(row.threadTitle, title.startsWith("Research") ? title : undefined);
+    assert.deepEqual(row.run, helper("attach", name));
+    assert.ok(!row.name.includes(title));
+  }
+});

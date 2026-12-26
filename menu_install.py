@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 
 
@@ -10,6 +11,7 @@ ROOT = Path(__file__).resolve().parent
 MENU = "switchr-new-menu"
 STRIPS = ("sheet-tabs", "tabs", "journey-tabs")
 KEY = "ctrl-shift-a"
+CLOSE_KEY = "cmd-w" if sys.platform == "darwin" else "ctrl-shift-w"
 MARKER = ".powr-switchr-menu"
 
 
@@ -22,16 +24,25 @@ def replace_once(source, old, new):
 def add_tab_moves(dest, source):
     """Patch the personal sheet only. Preserve Herdr's selection and tab sorting."""
     imports = ('import { props as moveProps } from "herdr";\n'
+               'import { SessionClose, listenForClose, requestTabClose } from "./session-close.js";\n'
                'import { MoveMenu, SheetDrag, openTabMenu } from "./move-menu.js";\n')
     init = 'init(_props, cx) {' if 'init(_props, cx) {' in source else 'init() {'
     source = replace_once(source, init, '''init(_props, cx) {
+    if (moveProps()?.closeSession) {
+      this.sessionClose = new SessionClose(moveProps(), cx);
+      return;
+    }
     if (moveProps()?.moveTab) {
       this.moveMenu = new MoveMenu(moveProps(), cx);
       return;
     }
+    if (!moveProps()?.overlay) listenForClose(cx);
     this.sheetDrag = new SheetDrag();''')
     source = replace_once(source, '  render(cx) {', '''  render(cx) {
+    if (this.sessionClose) return this.sessionClose.render(cx);
     if (this.moveMenu) return this.moveMenu.render(cx);''')
+    source = replace_once(source, 'run("tab.close", { id: c.id });',
+                          'requestTabClose(space.machine, space.id, c.id);')
     source = replace_once(source, 'this.pressed = c.id;', '''this.pressed = c.id;
           this.sheetDrag.start(space, c, e);''')
     source = replace_once(source, 'openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } })',
@@ -43,6 +54,7 @@ def add_tab_moves(dest, source):
       })
       .on_window_mouse_up("left", (e, cx) => this.sheetDrag.release(e, cx))''')
     shutil.copy2(ROOT / "mods/switchr-sheet-addon/move-menu.js", dest)
+    shutil.copy2(ROOT / "mods/switchr-sheet-addon/session-close.js", dest)
     worker = (ROOT / "tab_move.py").read_text(encoding="utf-8")
     # Herdr exec runs in WSL on Windows. Embed a constant script so it needs no
     # host path translation or additional installation on SSH machines.
@@ -68,6 +80,13 @@ def write_config(path, value, original):
     if path.exists() and not backup.exists():
         shutil.copy2(path, backup)
     write_changed(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode())
+
+
+def bind_tab_close(keys, layout):
+    section = keys.setdefault("layout:" + layout, {})
+    current = section.get(CLOSE_KEY, keys.get("global", {}).get(CLOSE_KEY, "tab.close"))
+    if current == "tab.close":
+        section[CLOSE_KEY] = "switchr-sheet-tabs.close-tab"
 
 
 def connect(home, layout, herdr_app, local_switchr):
@@ -162,6 +181,8 @@ def connect(home, layout, herdr_app, local_switchr):
     effective = {**keys.get("global", {}), **section}
     if KEY not in effective or effective[KEY] == "mod.open:new-menu":
         section[KEY] = "mod.open:" + MENU
+    if "sheet-tabs" in strips:
+        bind_tab_close(keys, layout)
     for name in strips:
         source = home / "data" / name / "store.json"
         target = home / "data" / ("switchr-" + name) / "store.json"

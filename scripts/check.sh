@@ -11,6 +11,7 @@ python3 -m py_compile scripts/install-remote-switchr.py switchr_profile.py switc
 python3 -m py_compile menu_install.py tab_move.py switchr_subagents.py scripts/herdr-safe.py scripts/herdr-watch.py scripts/herdr-status.py
 node --check mods/switchr-new-menu/persistent.js
 node --check mods/switchr-sheet-addon/move-menu.js
+node --check mods/switchr-sheet-addon/session-close.js
 node --check mods/switchr-new-menu/main.js
 for script in extension/service-worker.js mods/powr/main.js mods/powr/mobile-relay.js mods/powr/layout-swap.js mods/powr/switchr-accounts.js mods/spacr/main.js mods/switchr-agents-addon/switchr.js; do node --check "$script"; done
 python3 -c 'import json, pathlib, tomllib; json.loads(pathlib.Path("extension/manifest.json").read_text()); tomllib.loads(pathlib.Path("herdr-plugin.toml").read_text())'

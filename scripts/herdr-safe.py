@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Start and reattach only Herdr-managed sessions on an independent Linux tmux server."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,9 +9,11 @@ import pwd
 import re
 import secrets
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 
 TMUX = "/usr/bin/tmux"
@@ -53,6 +56,114 @@ def sessions():
             continue
         found.append({"id": fields[0], "name": fields[1], "attached": fields[2] != "0", "activity": int(fields[3])})
     return sorted(found, key=lambda s: s["activity"], reverse=True)
+
+
+def menu_sessions():
+    # Keep terminal-controlled titles out of list-sessions' line protocol,
+    # argv, and tab names. Ask only for detached, single-agent panes.
+    rows = sessions()
+    deadline = time.monotonic() + .6
+    for row in rows:
+        if row["attached"] or time.monotonic() >= deadline:
+            continue
+        label = SESSION.fullmatch(row["name"])[2]
+        program = {"claude": "claude", "gemini": "agy"}.get(label, "codex" if label.startswith("codex-") else None)
+        if not program:
+            continue
+        try:
+            raw = subprocess.check_output(tmux("display-message", "-pt", row["id"],
+                "#{session_name} #{session_attached} #{session_windows} #{window_panes} #{pane_current_command} #{pane_title}"),
+                timeout=.2, stderr=subprocess.DEVNULL)
+            prefix = f"{row['name']} 0 1 1 {program} ".encode()
+            if not raw.startswith(prefix) or len(raw) > len(prefix) + 2049:
+                continue
+            title = raw[len(prefix):].removesuffix(b"\n").decode()
+            if title.isprintable() and 0 < len(title) <= 512 and title.strip() not in ("", socket.gethostname()):
+                row["threadTitle"] = title.strip()
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            pass
+    return rows
+
+
+def verified_clients():
+    # Reuse the relay's live /proc, foreground tty, exact attach argv and CLI
+    # checks. Neither the desktop badge nor a tmux name authorizes an exit.
+    helper = Path(__file__).resolve().with_name("herdr-status")
+    st = helper.lstat()
+    if helper.is_symlink() or not helper.is_file() or st.st_uid != os.getuid() or st.st_mode & 0o022:
+        raise ValueError("Untrusted status helper.")
+    return json.loads(subprocess.check_output(
+        ["/usr/bin/python3", "-I", str(helper), "clients"], timeout=5))
+
+
+def terminal(address):
+    return json.loads(subprocess.check_output([BIN / "hc", "get", "--json", address], timeout=4))
+
+
+# Only fixed fields and tightly validated identifiers belong in a tmux format.
+# Recheck the pane, client count and links inside tmux's own command queue.
+GUARD = ("#{pid}_#{session_id}_#{session_name}_#{session_last_attached}_#{pane_id}_#{pane_pid}_"
+         "#{session_windows}_#{window_panes}_#{window_linked}_#{session_grouped}_#{pane_dead}_"
+         "#{session_attached}_#{session_attached_list}_#{pane_current_command}")
+
+
+def close_target(address, owner):
+    if not re.fullmatch(r"t[0-9a-z]{1,24}", address) or not re.fullmatch(r"[1-9][0-9]{0,9}", owner):
+        raise ValueError("Invalid Herdr terminal.")
+    info = terminal(address)
+    fg = info.get("foreground") or {}
+    if (info.get("address") != address or info.get("state") != "live"
+            or info.get("pid") != int(owner) or fg.get("name") != "tmux: client"):
+        raise ValueError("Terminal changed.")
+    matches = [c for c in verified_clients() if c["address"] == address and c["client"] == fg.get("pid")]
+    if len(matches) != 1:
+        raise ValueError("No unique managed agent for this terminal.")
+    row = matches[0]
+    name, pane, pid = row["session"], row["pane"], row["pid"]
+    match = SESSION.fullmatch(name)
+    label = ("codex-" + (row.get("alias") or "")) if row["kind"] == "codex" else row["kind"]
+    if (not match or match[2] != label or label in ("shell", "watch")
+            or not re.fullmatch(r"/dev/pts/[0-9]+", row["tty"])
+            or not re.fullmatch(r"%[0-9]+", pane) or type(pid) is not int or pid <= 1):
+        raise ValueError("Unknown agent.")
+    stamp = subprocess.check_output(tmux("display-message", "-pt", pane, GUARD),
+                                    text=True, timeout=3).strip()
+    program = {"gemini": "agy", "grok": "(?:grok|agent-host)"}.get(row["kind"], re.escape(row["kind"]))
+    pattern = (r"[0-9]+_\$[0-9]+_" + re.escape(name) + r"_[0-9]+_" + re.escape(pane) +
+               f"_{pid}_1_1_0_0_0_1_" + re.escape(row["tty"]) + "_" + program)
+    if not re.fullmatch(pattern, stamp):
+        raise ValueError("Shared or changed session. Disconnect this tab only.")
+    identity = [address, owner, info.get("created_ms"), row["client"], row["birth"],
+                row["tty"], row["started"], stamp]
+    token = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    return row, stamp, token
+
+
+def end_session(row, stamp, token, expected):
+    if not re.fullmatch(r"[0-9a-f]{64}", expected) or not secrets.compare_digest(token, expected):
+        raise ValueError("The session changed. Reopen the close dialog.")
+    guard = "#{==:" + GUARD + "," + stamp + "}"
+    # session_attached_list is scoped to the target. client_pid in if-shell
+    # can refer to an unrelated, more recently active tmux client on 3.2a.
+    result = subprocess.check_output(tmux("if-shell", "-F", "-t", row["pane"], guard,
+        "kill-pane -t " + row["pane"], "display-message -p refused"), timeout=5)
+    # Removing the last pane may also exit an otherwise empty tmux server.
+    if result.strip() or not subprocess.run(tmux("has-session", "-t", "=" + row["session"]),
+                                            capture_output=True, timeout=3).returncode:
+        raise ValueError("Session changed. Check the tab before trying again.")
+    # tmux hangs up its PTY. Do not send keystrokes or signal a potentially
+    # reused PID. Only report success once the verified agent has exited.
+    path = Path("/proc") / str(row["pid"]) / "stat"
+    # Antigravity can take several seconds to finish its cleanup after HUP.
+    for _ in range(180):
+        try:
+            stat = path.read_text().rsplit(") ", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            return
+        if stat[19] != row["started"] or stat[0] in ("Z", "X", "x"):
+            return
+        time.sleep(.05)
+    raise ValueError("The terminal ended but the agent has not exited yet.")
 
 
 def command(kind, account=None):
@@ -261,6 +372,12 @@ def main():
     actions.add_parser("install")
     actions.add_parser("install-theme")
     actions.add_parser("list")
+    for action in ("close-info", "end"):
+        sub = actions.add_parser(action)
+        sub.add_argument("address")
+        sub.add_argument("owner")
+        if action == "end":
+            sub.add_argument("token")
     for action in ("attach", "share"):
         actions.add_parser(action).add_argument("name")
     for action in ("new", "inside"):
@@ -283,7 +400,13 @@ def main():
     os.environ.pop("TMUX_TMPDIR", None)
     check_server()
     if args.action == "list":
-        print(json.dumps({"sessions": sessions(), "grok": os.access(BIN / "grok", os.X_OK)}))
+        print(json.dumps({"sessions": menu_sessions(), "grok": os.access(BIN / "grok", os.X_OK)}))
+    elif args.action in ("close-info", "end"):
+        row, stamp, token = close_target(args.address, args.owner)
+        if args.action == "end":
+            end_session(row, stamp, token, args.token)
+        print(json.dumps({"session": row["session"], "kind": row["kind"], "token": token,
+                          "ended": args.action == "end"}))
     elif args.action in ("attach", "share"):
         attach(args.name, share=args.action == "share")
     else:

@@ -393,13 +393,26 @@ outside Herdr and run `tmux new -d -s anchor`. Run
 login scope and checks that tmux will stay up without clients. It never
 changes global tmux options or systemd policy.
 
-- Detach with **Ctrl+B**, then **D** (default tmux prefix). Close the
-  terminal or lose the Herdr holder and the task can keep running.
-  Exit the CLI or shell to end the session.
-- The **+** menu lists detached tasks on this machine. Select a row or
+- With the Switchr sheet tabs, use **×**, right-click **Close** or the
+  standard tab-close shortcut (**Ctrl+Shift+W**, **Cmd+W** on macOS).
+  **End session** closes that agent's tmux pane and waits for its foreground
+  CLI to exit. This can interrupt work. Saved conversations remain available.
+  Separate Claude background jobs may continue. **Keep running** closes the
+  tab but leaves the process running, including any conversation lock it owns.
+  **Cancel** leaves both open. Standard launches retain normal tab closing.
+- Ending requires one verified client, one window and one unshared pane.
+  The remote helper checks the terminal, client and agent again before
+  closing. Shared, split or unverified sessions have no End action.
+  Network loss, app restarts and detaching with **Ctrl+B**, then **D** still
+  preserve tmux. For a persistent shell, exit the shell to end it.
+- The **+** menu lists detached tasks with available thread titles. Select a row or
   press **R** for the most recently active one. The helper checks again
   for another client before attaching. **T** opens the complete list.
   Clicking **Attached** there explicitly shares the existing terminal.
+  Reconnect to the original process to keep working. Starting a second CLI
+  on the same saved thread can leave Codex read-only or split Claude's work.
+  If Codex already shows a read-only copy, end the original first and use
+  **R** on the read-only screen to retry.
 - **T → M** starts or reconnects the optional pressure monitor. Stop it with
   **Ctrl+C**. Every two seconds it samples PSI, memory, disks and the top
   20 processes by RSS for this user. It keeps a minute of history in memory.

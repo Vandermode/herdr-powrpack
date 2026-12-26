@@ -25,6 +25,7 @@ class MenuInstallTest(unittest.TestCase):
   init(_props, cx) {
   render(cx) {
     this.pressed = c.id;
+    run("tab.close", { id: c.id });
     openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } });
     .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })''')
         (mods / "new-menu/main.js").write_text('agent => run("tab.new", { space: space?.id, argv: agent.run });\n'
@@ -58,7 +59,8 @@ class MenuInstallTest(unittest.TestCase):
         self.install()
         self.assertEqual(saved.read_text(), '{"panels":2}')
         keys = json.loads(self.keys.read_text())
-        self.assertEqual(keys["layout:personal"], {"ctrl-shift-a": "mod.open:switchr-new-menu"})
+        self.assertEqual(keys["layout:personal"], {"ctrl-shift-a": "mod.open:switchr-new-menu",
+                                                   menu_install.CLOSE_KEY: "switchr-sheet-tabs.close-tab"})
         self.assertEqual(keys["global"]["f7"], "mod.open:new-menu")
         self.assertEqual(json.loads(self.layout.read_text())["content"]["mod"], "switchr-sheet-tabs")
         generated = (self.home / "mods/switchr-new-menu/native-menu.js").read_text()
@@ -84,8 +86,23 @@ class MenuInstallTest(unittest.TestCase):
             self.assertIn("openTabMenu(space, c)", (strip / "main.js").read_text())
             self.assertIn("sheetDrag.release", (strip / "main.js").read_text())
             self.assertTrue((strip / "move-menu.js").is_file())
+            self.assertTrue((strip / "session-close.js").is_file())
+            self.assertIn("requestTabClose(space.machine", (strip / "main.js").read_text())
+            self.assertIn("listenForClose(cx)", (strip / "main.js").read_text())
+            self.assertNotIn('run("tab.close"', (strip / "main.js").read_text())
             self.assertIn("doc.set", (strip / "move-worker.js").read_text())
             self.assertNotIn("sheetDrag", path.read_text())
+
+    def test_close_shortcut_only_overrides_the_standard_action_in_the_personal_layout(self):
+        key = menu_install.CLOSE_KEY
+        for binding in ("tab.close", "other.command", None, ""):
+            self.keys.write_text(json.dumps({"global": {key: binding}}))
+            self.install()
+            self.install()
+            keys = json.loads(self.keys.read_text())
+            self.assertEqual(keys["global"][key], binding)
+            self.assertEqual(keys["layout:personal"].get(key),
+                             "switchr-sheet-tabs.close-tab" if binding == "tab.close" else None)
 
     def test_incompatible_strip_fails_before_publish(self):
         (self.home / "mods/sheet-tabs/main.js").write_text('openOverlay({ mod: "new-menu" });')

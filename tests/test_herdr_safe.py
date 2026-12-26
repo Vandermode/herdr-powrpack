@@ -32,6 +32,98 @@ class SafeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SSH"):
                 safe.check_server()
 
+    def fixture(self, kind="codex"):
+        label = "codex-secondary" if kind == "codex" else kind
+        name = self.name.replace("codex-secondary", label)
+        cmd = "agy" if kind == "gemini" else kind
+        self.row = dict(tty="/dev/pts/5", address="t2", client=103, pid=701, session=name,
+                        birth="130", started="141", pane="%7", kind=kind,
+                        alias="secondary" if kind == "codex" else None)
+        self.info = dict(address="t2", state="live", pid=101, created_ms=456,
+                         foreground=dict(pid=103, name="tmux: client"))
+        self.stamp = f"100_$4_{name}_123_%7_701_1_1_0_0_0_1_/dev/pts/5_{cmd}"
+
+    def target(self, rows=None):
+        with patch.object(self.safe, "terminal", return_value=self.info), \
+                patch.object(self.safe, "verified_clients", return_value=[self.row] if rows is None else rows), \
+                patch.object(subprocess, "check_output", return_value=self.stamp):
+            return self.safe.close_target("t2", "101")
+
+    def test_end_only_verified_single_agent_in_unchanged_pane(self):
+        for kind in ("claude", "gemini", "codex"):
+            self.fixture(kind)
+            preview = self.target()
+            self.row["threadTitle"] = "title changes; #{session_name}"
+            target = self.target()
+            self.assertEqual(preview[2], target[2])
+            with patch.object(subprocess, "check_output", return_value=b"") as send, \
+                    patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)), \
+                    patch.object(Path, "read_text", side_effect=FileNotFoundError):
+                self.safe.end_session(*target, preview[2])
+                args = send.call_args.args[0]
+                self.assertEqual(args[:6], self.safe.tmux("if-shell", "-F", "-t", "%7"))
+                self.assertIn("#{session_attached_list}", args[6])
+                self.assertIn(self.stamp, args[6])
+                self.assertEqual(args[7], "kill-pane -t %7")
+                self.assertNotIn("title changes", str(args))
+
+    def test_end_refuses_stale_foreground_or_reused_client_identity(self):
+        self.fixture()
+        preview = self.target()
+        for obj, key, new in [(self.row, "birth", "145"), (self.row, "started", "211"),
+                              (self.info, "created_ms", 991)]:
+            before = obj[key]
+            obj[key] = new
+            current = self.target()
+            with patch.object(subprocess, "check_output") as send, self.assertRaises(ValueError):
+                self.safe.end_session(*current, preview[2])
+            send.assert_not_called()
+            obj[key] = before
+        with self.assertRaises(ValueError):
+            self.target([self.row, self.row])
+        self.info["foreground"]["pid"] = 104
+        with self.assertRaises(ValueError):
+            self.target()
+
+    def test_close_fails_closed_for_extra_windows_panes_links_clients_or_wrong_tty(self):
+        self.fixture()
+        base = self.stamp
+        for flags in ("2_1_0_0_0_1", "1_2_0_0_0_1", "1_1_1_0_0_1", "1_1_0_1_0_1", "1_1_0_0_1_1",
+                      "1_1_0_0_0_0", "1_1_0_0_0_2"):
+            self.stamp = base.replace("1_1_0_0_0_1", flags)
+            with self.assertRaises(ValueError):
+                self.target()
+        for stamp in (base.replace("/pts/5", "/pts/7"), base.replace("%7", "%8"),
+                      base.replace("_codex", "_bash"), base + "\nextra"):
+            self.stamp = stamp
+            with self.assertRaises(ValueError):
+                self.target()
+        self.stamp = base
+        target = self.target()
+        with patch.object(subprocess, "check_output", return_value=b"refused\n"), self.assertRaises(ValueError):
+            self.safe.end_session(*target, target[2])
+
+    def test_close_never_interprets_untrusted_identifiers(self):
+        self.fixture()
+        for field in ("pane", "session", "tty"):
+            with patch.dict(self.row, {field: self.row[field] + "; kill-server"}), self.assertRaises(ValueError):
+                self.target()
+        for address, owner in (("-a", "2"), ("server/t1", "2"), ("t2", "-1"), ("t2", "101;sh")):
+            with patch.object(self.safe, "terminal") as lookup, self.assertRaises(ValueError):
+                self.safe.close_target(address, owner)
+            lookup.assert_not_called()
+
+    def test_resume_titles_are_optional_and_only_queried_for_detached_agents(self):
+        for value, valid in (("Research", True), ("two\nlines", False), ("\033]0;color", False),
+                             ("x" * 513, False), ("", False)):
+            rows = [dict(name=self.name, id="$1", attached=False), dict(name=self.name, id="$2", attached=True)]
+            with patch.object(self.safe, "sessions", return_value=rows), \
+                    patch.object(subprocess, "check_output", return_value=f"{self.name} 0 1 1 codex {value}\n".encode()) as query:
+                data = self.safe.menu_sessions()
+                self.assertEqual(data[0].get("threadTitle"), value if valid else None)
+                self.assertNotIn("threadTitle", data[1])
+                self.assertEqual(query.call_count, 1)
+
     def test_protected_account_aliases_are_not_shell_code(self):
         for kind in ("claude", "gemini"):
             self.assertEqual(self.safe.command(kind, "second")[1:], ["run", kind, "second"])

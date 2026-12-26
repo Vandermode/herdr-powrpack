@@ -83,7 +83,7 @@ export default class SwitchrMenu extends NativeMenu {
   get tasks() { return detachedTasks(this.sessions); }
 
   get extraHeight() {
-    return this.remote ? 62 + (this.tasks.length ? 32 + this.tasks.length * 31 : 0) : 0;
+    return this.remote ? 62 + (this.tasks.length ? 32 + this.tasks.reduce((n, row) => n + (row.threadTitle ? 46 : 31), 0) : 0) : 0;
   }
 
   agentChoices() {
@@ -136,8 +136,21 @@ export default class SwitchrMenu extends NativeMenu {
     const tasks = this.tasks;
     if (!tasks.length) return [];
     return [div().px(9).pt(6).pb(3).text_size(11).text_color(theme().dim).child("Resume on this machine"),
-      ...tasks.map((row, i) => this.row("resume-" + i, this.sessionIcon(row),
-        row.name.length > 26 ? row.shortName : row.name, () => this.openSession(row), row.hint))];
+      ...tasks.map((row, i) => this.resumeRow("resume-" + i, row, true))];
+  }
+
+  resumeRow(id, row, compact = false) {
+    const name = compact && row.name.length > 26 ? row.shortName : row.name;
+    if (!row.threadTitle) return this.row(id, this.sessionIcon(row), name, () => this.openSession(row), row.hint);
+    const t = theme();
+    return h_flex().id(id).h(46).flex_none().px(9).gap(10).rounded(7).items_center()
+      .hover(s => s.bg(t.selected)).cursor_pointer().tooltip(row.threadTitle)
+      .on_click(() => { closeOverlay(props().overlay); this.openSession(row); })
+      .child(this.sessionIcon(row).flex_none())
+      .child(v_flex().min_w(0).flex_1()
+        .child(div().truncate().text_color(t.foreground).child(row.threadTitle))
+        .child(div().truncate().text_size(11).text_color(t.muted).child(name)))
+      .child(div().text_size(11).text_color(t.dim).child(row.hint));
   }
 
   sessionIcon(row) {
@@ -174,7 +187,7 @@ export default class SwitchrMenu extends NativeMenu {
         .when(this.failed, el => el.child(label("Agent lookup failed. You can still reconnect.")))
         .child(div().h(1).mx(8).my(5).bg(t.border))
         .child(label(resume.length ? "Reconnect on this machine" : "No persistent sessions yet"))
-        .children(rows("attach", resume))
+        .children(resume.map((row, i) => this.resumeRow("attach" + i, row)))
         .when(resume.some(row => row.hint === "Attached"),
           el => el.child(label("Opening an attached session shares its terminal."))));
   }
