@@ -527,6 +527,25 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(tracker.observe(busy, old), "working")
         self.assertEqual(tracker.observe(dict(shell, sessionId="two"), old), "idle")
 
+    def test_active_rewrite_of_previous_done_is_not_a_new_completion(self):
+        s = self.s
+        turn = s.ClaudeTurn()
+        start = s.job_time_ms("2026-12-26T12:00:00Z")
+        busy = dict(status="busy", statusUpdatedAt=start)
+        active = dict(state="done", tempo="active", updatedAt="2026-12-26T12:00:00.073Z")
+        self.assertEqual(turn.observe(busy, active), "working")
+        self.assertEqual(turn.observe(dict(busy, status="shell", statusUpdatedAt=start + 500), active),
+                         "working")
+        self.assertEqual(turn.observe(busy, dict(active, lastTerminalAt=active["updatedAt"])), "idle")
+        for patch_data in (dict(tempo="idle"), dict(tempo=None), dict(needs="Confirm"),
+                           dict(needsAsk={"id": "ask-1"}), dict(updatedAt="bad")):
+            self.assertEqual(turn.observe(busy, dict(active, **patch_data)), "idle")
+        self.assertEqual(turn.observe(dict(busy, statusUpdatedAt=None), active), "idle")
+        self.assertEqual(turn.observe(busy, active), "working")
+        self.assertEqual(turn.observe(dict(busy, status="idle", statusUpdatedAt=start + 17993),
+                                      dict(active, tempo="idle", updatedAt="2026-12-26T12:00:17.926Z")),
+                         "idle")
+
     def test_background_shell_tasks_can_outlive_the_turn(self):
         tracker = self.s.ClaudeTurn()
         session = {"status": "busy", "statusUpdatedAt": 1798233198890}

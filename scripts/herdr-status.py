@@ -253,6 +253,8 @@ class ClaudeTurn:
                    "done": "idle", "idle": "idle"}.get(job.get("state"))
         changed = session.get("statusUpdatedAt")
         stamped = type(changed) is int and changed > 0
+        cleared = job.get("needs") is None and job.get("needsAsk") is None
+        active = cleared and job.get("tempo") == "active"
         if summary == "blocked" and stamped and changed >= self.early_ms:
             updated = job_time_ms(job.get("updatedAt"))
             if updated is not None:
@@ -262,8 +264,6 @@ class ClaudeTurn:
                 # Once the request disappears the daemon can still write
                 # state=blocked *after* the worker resumes. Require matching
                 # tempo and worker status, never a timeout or a shell alone.
-                cleared = job.get("needs") is None and job.get("needsAsk") is None
-                active = cleared and job.get("tempo") == "active"
                 idle = cleared and job.get("tempo") == "idle" and updated > self.early_ms
                 if live == "working" and (active or (offer and changed > updated)):
                     self.early_ms, self.early_state = changed, live
@@ -300,6 +300,10 @@ class ClaudeTurn:
         ended = job_time_ms(job.get("lastTerminalAt") or job.get("updatedAt"))
         if ended is None:
             return self.early_state or summary
+        if active and job.get("lastTerminalAt") is None:
+            # A new turn can clear the completion time but keep state=done.
+            # Its updatedAt records activity, not the end of the new turn.
+            ended = 0
         if ended >= self.early_ms:
             self.early_ms = 0
             self.early_state = None

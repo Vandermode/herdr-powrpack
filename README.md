@@ -474,11 +474,13 @@ remain ambiguous. It checks the executable, PID,
 start time, job ID and session ID before using the job's reported state.
 The Claude worker lookup uses the title as a local matching hint.
 A newer busy timestamp from the verified worker starts a turn even when
-the job summary still says the previous turn finished. A completed turn may
-include a suggested reply while the daemon still reports a block. When the
-verified worker has returned to idle at or after that result, the suggestion
-matches the follow-up record and no work remains in flight, Herdr shows
-**Idle**. When the request clears, the summary can still say blocked for
+the job summary still says the previous turn finished. If the daemon marks
+the job active and clears the completion time, a later metadata update does
+not end that turn. A completed turn may include a suggested reply while
+the daemon still reports a block. Herdr shows **Idle** once the verified
+worker has returned to idle at or after the result, the suggestion matches
+the follow-up record and no work remains in flight.
+When the request clears, the summary can still say blocked for
 the next turn. In that case the helper shows **Working** or **Idle** when
 the worker and the daemon's activity indicator agree. Permission requests,
 interactive questions and sign-in prompts still show **Needs you**.
