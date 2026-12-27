@@ -431,6 +431,38 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(turn({"status": "busy"}), "working")
         self.assertEqual(turn({"status": "waiting_for_input"}), "blocked")
 
+    def test_suggested_reply_after_a_finished_turn_is_not_a_live_prompt(self):
+        s = self.s
+        stamp = "2026-12-26T12:00:00Z"
+        updated = s.job_time_ms(stamp)
+        job = dict(state="blocked", tempo="blocked", updatedAt=stamp, needs="Review next steps",
+                   needsAsk={"id": "prompt-1", "text": "Review next steps"},
+                   inFlight={"tasks": 0, "queued": 0, "kinds": [], "drainableMonitors": 0},
+                   output={"result": "Finished"}, suggestedReply="Continue")
+        worker = {"status": "idle", "statusUpdatedAt": updated + 55}
+        turn = s.ClaudeTurn()
+        self.assertEqual(turn.observe(worker, job), "idle")
+        self.assertEqual(turn.observe(dict(worker, status="busy", statusUpdatedAt=updated + 500), job),
+                         "working")
+        self.assertEqual(turn.observe(dict(worker, statusUpdatedAt=updated + 900), job), "idle")
+
+        for status in ("waiting_for_input", "blocked", "shell", "unknown"):
+            self.assertEqual(turn.observe(dict(worker, status=status), job), "blocked")
+        for age in (updated - 1, None, False):
+            self.assertEqual(turn.observe(dict(worker, statusUpdatedAt=age), job), "blocked")
+        for patch_data in (dict(updatedAt="invalid"), dict(needsAsk=None), dict(needs="New question"),
+                           dict(output={}), dict(suggestedReply=""), dict(inFlight=None),
+                           dict(inFlight={"tasks": 1, "queued": 0}), dict(inFlight={"tasks": 0, "queued": 1})):
+            self.assertEqual(turn.observe(worker, dict(job, **patch_data)), "blocked")
+        self.assertEqual(turn.observe(worker, dict(job, state="error")), "error")
+        for kind in ("permission", "question", "auth"):
+            tracker = s.ClaudeTracker()
+            snapshot = tracker.turn.observe(worker, job), True
+            prompt = "blocked:kind=" + kind
+            self.assertEqual(tracker.reconcile(snapshot, "idle", [prompt], True), [prompt])
+            self.assertEqual(tracker.reconcile(snapshot, prompt, [], True), [])
+            self.assertEqual(tracker.reconcile(("working", True), prompt, ["working"], True), ["working"])
+
     def test_fast_turn_during_slow_job_refresh(self):
         track = self.s.ClaudeTracker()
         job = {"state": "done", "updatedAt": "2026-12-25T21:09:25.000Z"}

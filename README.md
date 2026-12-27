@@ -474,8 +474,12 @@ remain ambiguous. It checks the executable, PID,
 start time, job ID and session ID before using the job's reported state.
 The Claude worker lookup uses the title as a local matching hint.
 A newer busy timestamp from the verified worker starts a turn even when
-the job summary still says the previous turn finished. Explicit prompts
-and errors retain priority. For older interactive sessions without native
+the job summary still says the previous turn finished. A completed turn may
+include a suggested reply while the daemon still reports a block. When the
+verified worker has returned to idle at or after that result, the suggestion
+matches the follow-up record and no work remains in flight, Herdr shows
+**Idle**. Permission requests, interactive questions and sign-in prompts
+still show **Needs you**. For older interactive sessions without native
 reports, background shell commands alone do not keep the agent Working.
 For an attached job that remains running, the relay also checks the
 daemon's idle indicator before treating those commands as background work.

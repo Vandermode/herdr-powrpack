@@ -217,6 +217,18 @@ def job_time_ms(value):
     return None
 
 
+def suggested_followup(job):
+    """A finished background turn can offer a reply without opening a prompt."""
+    ask, result, flight = job.get("needsAsk"), job.get("output"), job.get("inFlight")
+    if not all(isinstance(field, dict) for field in (ask, result, flight)):
+        return False
+    return (job.get("tempo") == "blocked" and ask.get("text") == job.get("needs")
+            and all(isinstance(v, str) and v.strip() for v in
+                    (ask.get("id"), ask.get("text"), result.get("result"), job.get("suggestedReply")))
+            and flight.get("tasks") == flight.get("queued") == 0
+            and not flight.get("kinds") and not flight.get("drainableMonitors"))
+
+
 class ClaudeTurn:
     """Merge a worker's immediate state with its slower daemon summary."""
 
@@ -239,10 +251,22 @@ class ClaudeTurn:
 
         summary = {"working": "working", "blocked": "blocked", "error": "error",
                    "done": "idle", "idle": "idle"}.get(job.get("state"))
-        if summary in ("blocked", "error", None):
-            return summary
         changed = session.get("statusUpdatedAt")
         stamped = type(changed) is int and changed > 0
+        if summary == "blocked" and stamped and suggested_followup(job):
+            # Only a verified worker at least as fresh as the completed result
+            # can retire the advisory state. A shell or a real prompt cannot.
+            updated = job_time_ms(job.get("updatedAt"))
+            if updated is not None and changed >= max(updated, self.early_ms):
+                if session.get("status") == "idle":
+                    self.early_ms = 0
+                    self.early_state = None
+                    return "idle"
+                if live == "working" and changed > updated:
+                    self.early_ms, self.early_state = changed, live
+                    return live
+        if summary in ("blocked", "error", None):
+            return summary
         if summary == "working":
             # Background shell tasks can keep the daemon job running long
             # after Claude has reported an idle turn. Require both sources.
