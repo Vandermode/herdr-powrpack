@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -84,6 +85,51 @@ class SafeTest(unittest.TestCase):
         self.info["foreground"]["pid"] = 104
         with self.assertRaises(ValueError):
             self.target()
+
+    def shell_target(self, *, foreground=701, birth="141", command="bash", launch=None, tty="/dev/pts/6",
+                     session=701, attached="new", flags="1_1_0_0_0_1"):
+        self.fixture("shell")
+        name = self.row["session"]
+        self.info["argv"] = ["sh", "-c", "...", "herdr-safe", attached, "shell" if attached == "new" else name]
+        stamp = self.stamp.removesuffix("shell").replace("1_1_0_0_0_1", flags) + command
+        launch = launch or f"/usr/bin/python3 -I {self.safe.__file__} inside 2f746d70 shell"
+
+        def process(path):
+            pid = path.parent.name
+            start = birth if pid == str(foreground) else "141"
+            return f"{pid} (a ) job) S 50 {pid} {session} 10 {foreground} " + "0 " * 13 + start
+
+        with patch.object(self.safe, "terminal", return_value=self.info), \
+                patch.object(self.safe, "verified_clients", return_value=[self.row]), \
+                patch.object(subprocess, "check_output", side_effect=[f"701 {tty} {launch}\n", stamp]), \
+                patch.object(self.safe.os, "stat", return_value=SimpleNamespace(st_rdev=10, st_uid=os.getuid())), \
+                patch.object(Path, "read_text", process):
+            return self.safe.close_target("t2", "101")
+
+    def test_end_login_shell_reattached_zsh_and_manually_started_agent(self):
+        for command, pid, mode in [("bash", 701, "new"), ("zsh", 801, "attach"), ("codex", 809, "share")]:
+            with self.subTest(command=command):
+                target = self.shell_target(command=command, foreground=pid, attached=mode)
+                self.assertEqual(target[0]["kind"], "shell")
+                with patch.object(subprocess, "check_output", return_value=b"") as send, \
+                        patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)), \
+                        patch.object(Path, "read_text", side_effect=FileNotFoundError):
+                    self.safe.end_session(*target, target[2])
+                self.assertEqual(send.call_args.args[0][7], "kill-pane -t %7")
+
+    def test_shell_checks_original_launcher_tty_and_unchanged_foreground(self):
+        for opts in (dict(launch="/bin/bash"), dict(attached="other"), dict(tty="/dev/null"),
+                     dict(session=702), dict(birth="999"), dict(command="a,#{b}"),
+                     dict(flags="1_1_0_0_0_2"), dict(flags="1_2_0_0_0_1"),
+                     dict(launch=f"/usr/bin/python3 -I {self.safe.__file__} inside 2f codex")):
+            with self.subTest(opts=opts), self.assertRaises(ValueError):
+                self.shell_target(**opts)
+        token = self.shell_target(foreground=801, command="python3")[2]
+        for opts in [dict(foreground=802), dict(foreground=801, birth="900")]:
+            target = self.shell_target(command="python3", **opts)
+            with patch.object(subprocess, "check_output") as send, self.assertRaises(ValueError):
+                self.safe.end_session(*target, token)
+            send.assert_not_called()
 
     def test_close_fails_closed_for_extra_windows_panes_links_clients_or_wrong_tty(self):
         self.fixture()
@@ -286,8 +332,24 @@ class StatusTest(unittest.TestCase):
     def setUp(self):
         self.s = script("status")
 
+    def test_shell_only_available_to_close_verifier(self):
+        name = "herdr-project--shell--abcdef123456"
+        listing = f"{name} 301 /dev/pts/11 %2 401 1 1\n".encode()
+        args = b"tmux\0-N\0attach-session\0-E\0-t\0=" + name.encode()
+        with patch.object(self.s, "tmux_output", return_value=listing), \
+                patch.object(self.s, "process", return_value=(Path("/proc/301"), "42", True)) as process, \
+                patch.object(Path, "samefile", return_value=True), \
+                patch.object(self.s.os, "readlink", return_value="/dev/pts/11"), \
+                patch.object(Path, "read_bytes", side_effect=[args, b"HC_TERMINAL_ID=t3\0", args + b"-other"]):
+            for opts in ({}, {"describe": True}, {"identify": True}):
+                self.assertEqual(list(self.s.clients(**opts)), [])
+            process.assert_not_called()
+            row, = self.s.clients(for_close=True)
+            self.assertEqual((row["session"], row["kind"], row["address"]), (name, "shell", "t3"))
+            self.assertEqual(list(self.s.clients(for_close=True)), [])
+
     def test_shared_panes_use_one_optional_query_and_do_not_delay_later_badges(self):
-        def client(line):
+        def client(line, *, for_close=False):
             return dict(pane="%8" if "first" in line else "%9", kind="codex", pid=9, started="4")
         with patch.object(self.s, "tmux_output", return_value=b"first a\nfirst b\nother c\n"), \
                 patch.object(self.s, "client", client), \

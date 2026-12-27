@@ -393,19 +393,22 @@ outside Herdr and run `tmux new -d -s anchor`. Run
 login scope and checks that tmux will stay up without clients. It never
 changes global tmux options or systemd policy.
 
-- With the Switchr sheet tabs, use **×**, right-click **Close** or the
+- On a persistent **Terminal** or agent tab, use **×**, right-click **Close** or the
   standard tab-close shortcut (**Ctrl+Shift+W**, **Cmd+W** on macOS).
   When **End session** appears, press **Enter** or click it. **Esc** cancels.
-  Ending closes that agent's tmux pane and waits for its foreground
-  CLI to exit. This can interrupt work. Saved conversations remain available.
+  Ending closes the tmux pane and waits for its shell or agent to exit.
+  This can interrupt a command or an agent you started inside the shell.
+  Saved conversations remain available.
   Separate Claude background jobs may continue. **Keep running** closes the
   tab but leaves the process running, including any conversation lock it owns.
   **Cancel** leaves both open. Standard launches retain normal tab closing.
 - Ending requires one verified client, one window and one unshared pane.
-  The remote helper checks the terminal, client and agent again before
-  closing. Shared, split or unverified sessions have no End action.
+  The remote helper checks the terminal, client and pane again before
+  closing. For shells opened with **+ → 0** it also checks the original
+  launcher and foreground job. If that job changes, reopen the dialog.
+  Shared, split or unverified sessions have no End action.
   Network loss, app restarts and detaching with **Ctrl+B**, then **D** still
-  preserve tmux. For a persistent shell, exit the shell to end it.
+  preserve tmux. You can also end a shell at its prompt with `exit`.
 - The **+** menu lists detached tasks with available thread titles. Select a row or
   press **R** for the most recently active one. The helper checks again
   for another client before attaching. **T** opens the complete list.

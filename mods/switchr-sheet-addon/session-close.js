@@ -3,8 +3,8 @@ import { h_flex, v_flex } from "gpui-base";
 import { checking, spaces, panes, terminals, shared, nextCommand, theme, notify, run,
   openOverlay, closeOverlay, exec } from "herdr";
 
-const LABEL = { codex: "Codex", claude: "Claude Code", gemini: "Antigravity", grok: "Grok" };
-const SESSION = /^herdr-[A-Za-z0-9_-]{1,28}--(claude|gemini|grok|codex-([a-z0-9][a-z0-9-]{0,23}))--[0-9a-f]{12}$/;
+const LABEL = { shell: "Terminal", codex: "Codex", claude: "Claude Code", gemini: "Antigravity", grok: "Grok" };
+const SESSION = /^herdr-[A-Za-z0-9_-]{1,28}--(shell|claude|gemini|grok|codex-([a-z0-9][a-z0-9-]{0,23}))--[0-9a-f]{12}$/;
 const changed = () => notify({ title: "Tab changed", body: "Check the tab and try again.", level: "warning" });
 
 // A badge or launcher can suggest showing the dialog. Only the fresh remote
@@ -23,15 +23,20 @@ function capture(machine, source, tab) {
     const record = records?.[term.address];
     const badge = record?.persistent && record.terminalPid === term.pid ? record : null;
     const args = Array.isArray(term.argv) ? term.argv : [];
-    const managed = args.includes("herdr-safe") && (args.some(a => SESSION.test(a)) ||
+    const attached = args.includes("herdr-safe") ? args.find(a => SESSION.test(a)) : undefined;
+    const managed = args.includes("herdr-safe") && (attached ||
       (args.includes("new") && args.some(a => Object.hasOwn(LABEL, a))));
     if (!badge && !managed && !(term.foreground?.name === "tmux: client" && current.name.startsWith("tmux · "))) continue;
-    if (term.foreground?.name && term.foreground.name !== "tmux: client") continue;
+    // The launcher can still be the foreground shell just after tab.new.
+    // Give it time to attach, without treating a later shell prompt as tmux.
+    const starting = !!managed && term.foreground?.name !== "tmux: client" &&
+      Math.abs(Date.now() - term.created_ms) < 10000;
+    if (!starting && term.foreground?.name && term.foreground.name !== "tmux: client") continue;
     const address = term.address.slice(machine.length + 1);
     if (!/^t[0-9a-z]{1,24}$/.test(address) || !Number.isSafeInteger(term.pid) || term.pid < 2) continue;
     return { ...base, address, owner: term.pid, created: term.created_ms, client: term.foreground?.pid,
       multiple: group.length !== 1 || current.panes !== 1, busy: current.status === "working",
-      session: badge?.persistentSession, title: badge?.threadTitle };
+      starting, session: badge?.persistentSession || attached, title: badge?.threadTitle };
   }
   return base;
 }
@@ -90,6 +95,16 @@ export class SessionClose {
     if (this.req.multiple || checking()) return;
     cx.spawn(async cx => {
       try {
+        for (let i = 0; this.req.starting && i < 25; i++) {
+          await cx.sleep(100);
+          if (this.closed) return;
+          const r = this.req, now = capture(r.machine, r.source, r.tab);
+          if (!now || now.fingerprint !== r.fingerprint || now.address !== r.address ||
+              now.created !== r.created || now.owner !== r.owner || now.multiple ||
+              (r.session && r.session !== now.session)) throw new Error("Changed");
+          this.req = now;
+        }
+        if (this.req.starting) throw new Error("Not attached");
         if (!sameTab(this.req)) throw new Error("Changed");
         this.preview = await remote(this.req);
         this.state = sameTab(this.req) ? "ready" : "unverified";
@@ -128,7 +143,7 @@ export class SessionClose {
   }
 
   render(cx) {
-    const t = theme(), r = this.req, canEnd = this.state === "ready";
+    const t = theme(), r = this.req, canEnd = this.state === "ready", shell = this.preview?.kind === "shell";
     const button = (id, label, click, danger = false) => h_flex().id(id).h(32).px(12).rounded(7)
       .items_center().cursor_pointer().border(1).border_color(t.border)
       .text_color(danger ? t.blocked : t.foreground).hover(s => s.bg(t.hover))
@@ -137,10 +152,11 @@ export class SessionClose {
         .text_color(t.muted).text_size(11).child("Enter")));
     const text = {
       checking: "Checking the remote session…",
-      ready: "End session closes tmux and its foreground CLI. Saved history stays on disk.",
+      ready: shell ? "End session closes this shell and may interrupt running commands. Detached jobs can keep running."
+        : "End session closes tmux and its foreground CLI. Saved history stays on disk.",
       multiple: "This tab has several panes. Closing it keeps tmux running and closes the other panes.",
       unverified: "This session is shared or could not be verified. You can close just this tab.",
-      ending: "Waiting for the remote agent to exit…",
+      ending: shell ? "Waiting for the remote terminal to exit…" : "Waiting for the remote agent to exit…",
       failed: "Could not confirm the exit. Check the tab and the + menu before retrying."
     };
     const buttons = h_flex().w_full().gap(8).items_center().mt(6);
@@ -166,7 +182,7 @@ export class SessionClose {
       })
       .child(div().font_semibold().text_size(15).truncate().child("Close " + (this.preview?.label || "persistent tab") + "?"))
       .child(div().truncate().text_color(t.muted).child([r.space, r.title || r.machine].join(" · ")))
-      .when(r.busy && this.state === "ready", el => el.child(div().font_medium().text_color(t.working)
+      .when(!shell && r.busy && this.state === "ready", el => el.child(div().font_medium().text_color(t.working)
         .child("This agent is working. Ending it may interrupt this task.")))
       .child(div().child(text[this.state]))
       .when(this.preview?.kind === "claude" && this.state === "ready", el => el.child(div().text_color(t.muted)

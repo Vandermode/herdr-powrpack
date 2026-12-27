@@ -21,7 +21,7 @@ PROGRAMS = {"codex": ("codex",), "claude": ("claude",), "gemini": ("agy",), "gro
 STATES = {"idle", "working", "done", "blocked", "error", "clear"}
 PREFIX = b"\033]7501;"
 REPLY = PREFIX + b"?:states=idle,working,done,blocked,error:kinds=permission,question,auth\033\\"
-SESSION = re.compile(r"herdr-[a-zA-Z0-9_-]{1,28}--(codex-([a-z0-9][a-z0-9-]{0,23})|claude|gemini|grok)--[0-9a-f]{12}")
+SESSION = re.compile(r"herdr-[a-zA-Z0-9_-]{1,28}--(codex-([a-z0-9][a-z0-9-]{0,23})|claude|gemini|grok|shell)--[0-9a-f]{12}")
 FORMAT = ("#{session_name} #{client_pid} #{client_tty} #{pane_id} #{pane_pid} "
           "#{session_windows} #{window_panes}")
 
@@ -36,11 +36,15 @@ def process(pid):
     return proc, fields[19], fields[2] == fields[5]
 
 
-def client(line):
+def client(line, *, for_close=False):
     name, cpid, tty, pane, pid, windows, panes = line.split(" ")
     match = SESSION.fullmatch(name)
     if (not match or windows != "1" or panes != "1" or not pid.isdecimal() or not cpid.isdecimal()
             or not re.fullmatch(r"%\d+", pane) or not re.fullmatch(r"/dev/pts/\d+", tty)):
+        return None
+    # Shells have no agent badge, status relay or notification target. Only
+    # the close helper may ask for them, and it verifies the pane launch too.
+    if match[1] == "shell" and not for_close:
         return None
     proc, birth, front = process(int(cpid))
     if not front or not (proc / "exe").samefile(TMUX) or os.readlink(proc / "fd/1") != tty:
@@ -55,8 +59,8 @@ def client(line):
     if not re.fullmatch(rb"t[0-9a-z]{1,24}", terminal):
         return None
     kind = "codex" if match[2] else match[1]
-    agent, started, _ = process(int(pid))
-    if (agent / "comm").read_text().strip() not in PROGRAMS[kind]:
+    root, started, _ = process(int(pid))
+    if kind != "shell" and (root / "comm").read_text().strip() not in PROGRAMS[kind]:
         return None
     return dict(address=terminal.decode(), client=int(cpid), tty=tty, birth=birth, pane=pane,
                 pid=int(pid), started=started, kind=kind, alias=match[2])
@@ -92,16 +96,16 @@ def describe_pane(row, name):
         pass
 
 
-def clients(*, describe=False, identify=False):
+def clients(*, describe=False, identify=False, for_close=False):
     listing = tmux_output("list-clients", "-F", FORMAT).decode(errors="replace").splitlines()
     # Keep optional metadata comfortably within Switchr's 5s helper timeout.
     deadline = time.monotonic() + .65 if describe else 0
     cache = {}
     for line in listing:
         with contextlib.suppress(OSError, ValueError, IndexError):
-            row = client(line)
+            row = client(line, for_close=for_close)
             if row:
-                if describe or identify:
+                if describe or identify or for_close:
                     name = line.split(" ", 1)[0]
                     row["session"] = name
                 if describe:
@@ -580,6 +584,7 @@ def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("clients")
+    sub.add_parser("close-clients")
     sub.add_parser("targets")
     sub.add_parser("repair")
     for action in ("pipe", "follow"):
@@ -590,6 +595,8 @@ def main():
     args = parser.parse_args()
     if args.action == "clients":
         print(json.dumps(list(clients(describe=True))))
+    elif args.action == "close-clients":
+        print(json.dumps(list(clients(for_close=True))))
     elif args.action == "targets":
         # Notification checks need an instance identity, never the title.
         print(json.dumps([dict(address=c["address"], client=c["client"], app=APPS[c["kind"]],

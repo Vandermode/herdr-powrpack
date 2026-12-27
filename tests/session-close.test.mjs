@@ -13,7 +13,7 @@ function fixture(kind = "codex") {
   const term = { address: pane.terminal, state: "live", pid: 71, created_ms: 500,
     foreground: { name: "tmux: client", pid: 75 }, argv: ["sh", "-c", "...", "herdr-safe", "new", kind] };
   const session = "herdr-test--" + (kind === "codex" ? "codex-main" : kind) + "--123456789abc";
-  const record = { persistent: true, terminalPid: term.pid, persistentSession: session, threadTitle: "$(echo title)" };
+  const record = { persistent: kind !== "shell", terminalPid: term.pid, persistentSession: session, threadTitle: "$(echo title)" };
   const token = "a".repeat(64);
   const calls = [], commands = [], dialogs = [], warnings = [], pending = [], buttons = {};
   let reply = async ended => ({ code: 0, stdout: JSON.stringify({ session, kind, token, ended }) });
@@ -62,7 +62,7 @@ function fixture(kind = "codex") {
 }
 
 test("plain Enter confirms a visible End once, with the same checks as a click", async () => {
-  for (const kind of ["codex", "claude", "gemini"]) {
+  for (const kind of ["codex", "claude", "gemini", "grok", "shell"]) {
     const f = fixture(kind);
     const d = f.open();
     d.render(f.ctx);
@@ -81,6 +81,85 @@ test("plain Enter confirms a visible End once, with the same checks as a click",
     assert.deepEqual(f.calls.map(c => c[1][3]), ["close-info", "end"]);
     assert.deepEqual(f.commands, [["tab.close", { id: f.tab.id }]]);
   }
+});
+
+test("a renamed persistent terminal needs no agent badge; a stale reattach never ends a different shell", async () => {
+  for (const mode of ["new", "attach", "share", "stale"]) {
+    const f = fixture("shell");
+    f.tab.name = "My builds";
+    if (mode !== "new") f.term.argv.splice(-2, 2, mode === "share" ? "share" : "attach",
+      mode === "stale" ? "herdr-test--shell--123456789def" : f.record.persistentSession);
+    const d = f.open();
+    await f.next();
+    d.render(f.ctx);
+    if (mode === "stale") {
+      assert.equal(d.state, "unverified");
+      assert.equal(f.buttons.end, undefined);
+      f.press();
+      assert.equal(f.calls.length, 1);
+    } else {
+      assert.equal(d.preview.label, "Terminal");
+      assert.equal(d.state, "ready");
+      assert.ok(f.buttons.end);
+      f.buttons.keep();
+      f.press();
+      assert.deepEqual(f.commands, [["tab.close", { id: f.tab.id }]]);
+      assert.deepEqual(f.calls.map(c => c[1][3]), ["close-info"]);
+    }
+  }
+});
+
+test("Enter cannot end a shared, split, changed or unverified shell", async () => {
+  for (const mode of ["shared", "split", "changed", "old-helper", "cancel"]) {
+    const f = fixture("shell");
+    if (mode === "split") f.tab.panes = 2;
+    if (mode === "shared") f.setReply(() => ({ code: 1 }));
+    if (mode === "old-helper") f.setReply(() => ({ code: 0, stdout: "{}" }));
+    const d = f.open();
+    await f.next();
+    d.render(f.ctx);
+    if (mode === "changed") f.term.foreground.pid++;
+    if (mode === "cancel") f.press("escape");
+    f.press();
+    assert.ok(f.calls.every(c => c[1][3] === "close-info"));
+    assert.deepEqual(f.commands, []);
+  }
+});
+
+test("closing during startup waits only for the original terminal and never queues Enter", async () => {
+  for (const mode of ["ready", "replaced", "cancel", "timeout"]) {
+    const f = fixture("shell");
+    f.term.created_ms = Date.now();
+    f.term.foreground = { pid: 71, name: "bash" };
+    let tick = 0;
+    f.ctx.sleep = async () => {
+      if (++tick !== 2 || mode === "timeout") return;
+      if (mode === "replaced") f.term.pid++;
+      f.term.foreground = { pid: 75, name: "tmux: client" };
+    };
+    const d = f.open();
+    d.render(f.ctx);
+    assert.equal(d.state, "checking");
+    assert.equal(f.buttons.end, undefined);
+    f.press(mode === "cancel" ? "escape" : "enter");
+    await f.next();
+    assert.deepEqual(f.commands, []);
+    if (mode === "ready") {
+      assert.equal(d.state, "ready");
+      assert.deepEqual(f.calls.map(c => c[1][3]), ["close-info"]);
+      d.render(f.ctx);
+      f.press();
+      await f.next();
+      assert.equal(f.calls[1][1][3], "end");
+    } else {
+      assert.equal(f.calls.length, 0);
+      assert.notEqual(d.state, "ready");
+    }
+  }
+  const exited = fixture("shell");
+  exited.term.foreground = { pid: 71, name: "bash" };
+  exited.request();
+  assert.deepEqual(exited.commands, [["tab.close", { id: exited.tab.id }]]);
 });
 
 test("Escape, a changed client, and failed verification never let Enter end a session", async () => {
@@ -140,7 +219,7 @@ test("keyboard and right-click use the same close flow, stale context menu canno
   assert.deepEqual(f.commands, []);
 });
 
-for (const kind of ["claude", "gemini", "codex"]) {
+for (const kind of ["claude", "gemini", "codex", "grok", "shell"]) {
   test(kind + " ends only after an explicit click and a matching receipt", async () => {
     const f = fixture(kind);
     const d = f.open();

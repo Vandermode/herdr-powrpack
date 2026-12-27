@@ -93,7 +93,7 @@ def verified_clients():
     if helper.is_symlink() or not helper.is_file() or st.st_uid != os.getuid() or st.st_mode & 0o022:
         raise ValueError("Untrusted status helper.")
     return json.loads(subprocess.check_output(
-        ["/usr/bin/python3", "-I", str(helper), "clients"], timeout=5))
+        ["/usr/bin/python3", "-I", str(helper), "close-clients"], timeout=5))
 
 
 def terminal(address):
@@ -107,6 +107,43 @@ GUARD = ("#{pid}_#{session_id}_#{session_name}_#{session_last_attached}_#{pane_i
          "#{session_attached}_#{session_attached_list}_#{pane_current_command}")
 
 
+def shell_identity(row, info):
+    # An ordinary shell can run anything (including a nested agent). Verify
+    # how Herdr created the pane, independent of the current program or title.
+    args = info.get("argv")
+    if not isinstance(args, list) or args[-3:] not in (
+            ["herdr-safe", "new", "shell"], ["herdr-safe", "attach", row["session"]],
+            ["herdr-safe", "share", row["session"]]):
+        raise ValueError("Unknown terminal launcher.")
+    raw = subprocess.check_output(tmux("display-message", "-pt", row["pane"],
+        "#{pane_pid} #{pane_tty} #{pane_start_command}"), text=True, timeout=3)
+    pid, tty, launch = raw.rstrip("\n").split(" ", 2)
+    argv = shlex.split(launch)
+    if (pid != str(row["pid"]) or not re.fullmatch(r"/dev/pts/[0-9]+", tty)
+            or len(argv) != 6 or argv[:4] != ["/usr/bin/python3", "-I", str(Path(__file__).resolve()), "inside"]
+            or not re.fullmatch(r"2f(?:[0-9a-f]{2})*", argv[4]) or argv[5] != "shell"):
+        raise ValueError("Unknown terminal pane.")
+
+    # Bind confirmation to the foreground job as well as the login shell.
+    # A command can finish and another with the same name start in its place.
+    device = os.stat(tty).st_rdev
+
+    def job(number):
+        proc = Path("/proc") / str(number)
+        fields = (proc / "stat").read_text().rsplit(") ", 1)[-1].split()
+        if (proc.stat().st_uid != os.getuid() or len(fields) < 20 or fields[0] in ("Z", "X", "x")
+                or fields[3] != pid or int(fields[4]) != device or not fields[5].isdecimal()):
+            raise ValueError("Terminal job changed.")
+        return fields
+
+    root = job(pid)
+    group = root[5]
+    front = root if group == pid else job(group)
+    if root[19] != row["started"] or front[2] != group or front[5] != group:
+        raise ValueError("Terminal job changed.")
+    return tty, group, front[19]
+
+
 def close_target(address, owner):
     if not re.fullmatch(r"t[0-9a-z]{1,24}", address) or not re.fullmatch(r"[1-9][0-9]{0,9}", owner):
         raise ValueError("Invalid Herdr terminal.")
@@ -117,24 +154,30 @@ def close_target(address, owner):
         raise ValueError("Terminal changed.")
     matches = [c for c in verified_clients() if c["address"] == address and c["client"] == fg.get("pid")]
     if len(matches) != 1:
-        raise ValueError("No unique managed agent for this terminal.")
+        raise ValueError("No unique managed session for this terminal.")
     row = matches[0]
     name, pane, pid = row["session"], row["pane"], row["pid"]
     match = SESSION.fullmatch(name)
     label = ("codex-" + (row.get("alias") or "")) if row["kind"] == "codex" else row["kind"]
-    if (not match or match[2] != label or label in ("shell", "watch")
+    if (not match or match[2] != label or label == "watch"
             or not re.fullmatch(r"/dev/pts/[0-9]+", row["tty"])
             or not re.fullmatch(r"%[0-9]+", pane) or type(pid) is not int or pid <= 1):
-        raise ValueError("Unknown agent.")
+        raise ValueError("Unknown session.")
+    shell = shell_identity(row, info) if label == "shell" else None
     stamp = subprocess.check_output(tmux("display-message", "-pt", pane, GUARD),
                                     text=True, timeout=3).strip()
-    program = {"gemini": "agy", "grok": "(?:grok|agent-host)"}.get(row["kind"], re.escape(row["kind"]))
+    # The stamp is interpolated into a tmux format. Disallow format syntax,
+    # control characters and delimiters even for an arbitrary foreground job.
+    program = {"gemini": "agy", "grok": "(?:grok|agent-host)", "shell": r"[A-Za-z0-9_.+-]{1,64}"}.get(
+        row["kind"], re.escape(row["kind"]))
     pattern = (r"[0-9]+_\$[0-9]+_" + re.escape(name) + r"_[0-9]+_" + re.escape(pane) +
                f"_{pid}_1_1_0_0_0_1_" + re.escape(row["tty"]) + "_" + program)
     if not re.fullmatch(pattern, stamp):
         raise ValueError("Shared or changed session. Disconnect this tab only.")
     identity = [address, owner, info.get("created_ms"), row["client"], row["birth"],
                 row["tty"], row["started"], stamp]
+    if shell:
+        identity.append(shell)
     token = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     return row, stamp, token
 
@@ -152,7 +195,7 @@ def end_session(row, stamp, token, expected):
                                             capture_output=True, timeout=3).returncode:
         raise ValueError("Session changed. Check the tab before trying again.")
     # tmux hangs up its PTY. Do not send keystrokes or signal a potentially
-    # reused PID. Only report success once the verified agent has exited.
+    # reused PID. Only report success once the verified pane root has exited.
     path = Path("/proc") / str(row["pid"]) / "stat"
     # Antigravity can take several seconds to finish its cleanup after HUP.
     for _ in range(180):
@@ -163,7 +206,7 @@ def end_session(row, stamp, token, expected):
         if stat[19] != row["started"] or stat[0] in ("Z", "X", "x"):
             return
         time.sleep(.05)
-    raise ValueError("The terminal ended but the agent has not exited yet.")
+    raise ValueError("The pane closed but its process has not exited yet.")
 
 
 def command(kind, account=None):
