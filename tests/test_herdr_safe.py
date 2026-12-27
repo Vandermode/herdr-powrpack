@@ -463,6 +463,37 @@ class StatusTest(unittest.TestCase):
             self.assertEqual(tracker.reconcile(snapshot, prompt, [], True), [])
             self.assertEqual(tracker.reconcile(("working", True), prompt, ["working"], True), ["working"])
 
+    def test_resumed_worker_with_a_cleared_request_beats_a_lingering_block(self):
+        s = self.s
+        tracker = s.ClaudeTracker()
+        start = s.job_time_ms("2026-12-26T12:00:00Z")
+        worker = dict(status="busy", statusUpdatedAt=start, promptedAt=start - 27)
+        # The daemon updates its tempo and clears the question after the worker
+        # starts, but can keep the old state for the whole of the next turn.
+        active = dict(state="blocked", tempo="active", updatedAt="2026-12-26T12:00:00.063Z")
+
+        def relay(session, job, previous, events=()):
+            return tracker.reconcile((tracker.turn.observe(session, job), True), previous, events, True)
+
+        self.assertEqual(relay(worker, active, "blocked", ["idle"]), ["working"])
+        self.assertEqual(relay(worker, active, "working", ["blocked"]), [])
+        prompt = "blocked:kind=permission"
+        self.assertEqual(relay(worker, active, "working", [prompt]), [prompt])
+        self.assertEqual(relay(worker, active, prompt), [])
+        self.assertEqual(relay(worker, active, prompt, ["working"]), ["working"])
+        finished = dict(worker, status="idle", statusUpdatedAt=start + 34101)
+        end = dict(active, tempo="idle", updatedAt="2026-12-26T12:00:34.043Z")
+        self.assertEqual(relay(finished, end, "working"), ["idle"])
+        self.assertEqual(relay(finished, dict(end, state="done"), "idle"), [])
+
+        for status in ("waiting_for_input", "blocked", "shell", "idle", "unknown"):
+            self.assertEqual(tracker.turn.observe(dict(worker, status=status), active), "blocked")
+        for change in (dict(needs="Confirm"), dict(needsAsk={"id": "ask-1"}), dict(tempo="blocked"),
+                       dict(updatedAt="invalid"), dict(tempo=None)):
+            self.assertEqual(tracker.turn.observe(worker, dict(active, **change)), "blocked")
+        self.assertEqual(tracker.turn.observe(dict(worker, statusUpdatedAt=None), active), "blocked")
+        self.assertEqual(tracker.turn.observe(worker, dict(active, state="error")), "error")
+
     def test_fast_turn_during_slow_job_refresh(self):
         track = self.s.ClaudeTracker()
         job = {"state": "done", "updatedAt": "2026-12-25T21:09:25.000Z"}

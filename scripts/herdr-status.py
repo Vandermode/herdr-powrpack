@@ -253,18 +253,25 @@ class ClaudeTurn:
                    "done": "idle", "idle": "idle"}.get(job.get("state"))
         changed = session.get("statusUpdatedAt")
         stamped = type(changed) is int and changed > 0
-        if summary == "blocked" and stamped and suggested_followup(job):
-            # Only a verified worker at least as fresh as the completed result
-            # can retire the advisory state. A shell or a real prompt cannot.
+        if summary == "blocked" and stamped and changed >= self.early_ms:
             updated = job_time_ms(job.get("updatedAt"))
-            if updated is not None and changed >= max(updated, self.early_ms):
-                if session.get("status") == "idle":
+            if updated is not None:
+                # A completed result can offer an optional follow-up. A fresh
+                # worker can also resume before the daemon clears that offer.
+                offer = changed >= updated and suggested_followup(job)
+                # Once the request disappears the daemon can still write
+                # state=blocked *after* the worker resumes. Require matching
+                # tempo and worker status, never a timeout or a shell alone.
+                cleared = job.get("needs") is None and job.get("needsAsk") is None
+                active = cleared and job.get("tempo") == "active"
+                idle = cleared and job.get("tempo") == "idle" and updated > self.early_ms
+                if live == "working" and (active or (offer and changed > updated)):
+                    self.early_ms, self.early_state = changed, live
+                    return live
+                if session.get("status") == "idle" and (idle or offer):
                     self.early_ms = 0
                     self.early_state = None
                     return "idle"
-                if live == "working" and changed > updated:
-                    self.early_ms, self.early_state = changed, live
-                    return live
         if summary in ("blocked", "error", None):
             return summary
         if summary == "working":
