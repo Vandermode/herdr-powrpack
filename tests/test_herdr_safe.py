@@ -245,6 +245,31 @@ class SafeTest(unittest.TestCase):
             self.safe.tmux("set-option", "-t", "$39", "destroy-unattached", "off"),
             self.safe.tmux("set-option", "-t", "$39", "status", "off")])
 
+    def test_antigravity_enables_tmux_scrollback_only_on_its_new_session(self):
+        for alias in (None, "secondary"):
+            with self.subTest(alias=alias), patch.object(self.safe, "attach") as attach, \
+                    patch.object(subprocess, "check_output", return_value="$39\n"), \
+                    patch.object(subprocess, "run") as run:
+                self.safe.start("gemini", alias)
+                self.assertEqual([c.args[0] for c in run.call_args_list], [
+                    self.safe.tmux("set-option", "-t", "$39", "destroy-unattached", "off"),
+                    self.safe.tmux("set-option", "-t", "$39", "status", "off"),
+                    self.safe.tmux("set-option", "-t", "$39", "mouse", "on")])
+                self.assertEqual(self.safe.SESSION.fullmatch(attach.call_args.args[0])[2], "gemini")
+
+    def test_mouse_failure_still_attaches_antigravity_and_resume_preserves_options(self):
+        with patch.object(subprocess, "check_output", return_value="$39\n"), \
+                patch.object(subprocess, "run", side_effect=[None, None, subprocess.TimeoutExpired("tmux", 3)]), \
+                patch.object(self.safe, "attach") as attach, contextlib.redirect_stderr(io.StringIO()) as warnings:
+            self.safe.start("gemini", None)
+        self.assertIn("Antigravity mouse scrolling", warnings.getvalue())
+        name = attach.call_args.args[0]
+        with patch.object(self.safe, "sessions", return_value=[dict(name=name, attached=False)]), \
+                patch.object(subprocess, "run") as run, patch.object(os, "execv", side_effect=SystemExit), \
+                self.assertRaises(SystemExit):
+            self.safe.attach(name)
+        run.assert_not_called()
+
     def test_codex_display_is_scoped_to_the_launching_pane_before_exec(self):
         safe = self.safe
         for alias in ("main", "secondary"):

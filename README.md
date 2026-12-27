@@ -436,6 +436,12 @@ pass through a truecolor capability advertised by the launching terminal.
 These choices leave global tmux settings alone. Reattaching keeps the
 environment of the original CLI process.
 
+In new persistent **Gemini (Antigravity)** sessions, scroll up to read
+tmux history and scroll back to the bottom to resume live output. With
+the default tmux bindings, **q** also exits copy mode. Hold **Shift**
+while dragging to select text in Herdr. This setting applies only to
+the new session. Reconnecting preserves its mouse settings.
+
 New persistent Codex sessions enable mouse reporting in their own tmux
 session. The wheel scrolls Codex history. Hold **Shift** and drag for a
 Herdr text selection. Full-screen selection covers the visible screen.

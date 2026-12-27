@@ -361,6 +361,13 @@ def start(kind, account):
         raise ValueError("tmux did not return a session ID.")
     subprocess.run(tmux("set-option", "-t", sid, "destroy-unattached", "off"), check=True, timeout=5)
     subprocess.run(tmux("set-option", "-t", sid, "status", "off"), check=True, timeout=5)
+    if kind == "gemini":
+        # Antigravity writes to the normal screen without requesting mouse
+        # events. Let tmux scroll this session's history with its own bindings.
+        try:
+            subprocess.run(tmux("set-option", "-t", sid, "mouse", "on"), check=True, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            print("Could not enable Antigravity mouse scrolling.", file=sys.stderr)
     attach(name)
 
 
