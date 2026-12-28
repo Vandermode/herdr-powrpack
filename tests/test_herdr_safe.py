@@ -236,6 +236,140 @@ class SafeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exit-unattached"):
                 safe.check_server()
 
+    def test_separate_server_needs_a_private_directory_and_independent_login(self):
+        safe, status = self.safe, script("status")
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, HOME=td, TMUX="other", TMUX_TMPDIR="/tmp"), \
+                patch.object(safe, "check_group") as check, patch.object(safe, "check_server") as verify, \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"")) as run:
+            safe.select_server()
+            self.assertNotIn("TMUX", os.environ)
+            self.assertNotIn("TMUX_TMPDIR", os.environ)
+            with self.assertRaisesRegex(ValueError, "opt in"):
+                safe.start_private()
+            run.assert_not_called()
+            path = Path(td) / ".local/state/herdr-powrpack/private-tmux"
+            path.mkdir(mode=0o700, parents=True)
+            safe.select_server()
+            self.assertEqual(os.environ["TMUX_TMPDIR"], str(path))
+            check.side_effect = ValueError("login")
+            with self.assertRaisesRegex(ValueError, "login"):
+                safe.start_private()
+            run.assert_not_called()
+            check.side_effect = None
+            safe.start_private()
+            check.assert_called_with("self")
+            verify.assert_called_once_with()
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[0], safe.tmux("has-session"))
+            run.return_value = subprocess.CompletedProcess([], 1, b"")
+            safe.start_private()
+            self.assertEqual(run.call_args.args[0], [safe.TMUX, "-f", "/dev/null", "new-session", "-d",
+                                                    "-s", "anchor", "/usr/bin/sleep", "infinity"])
+            os.environ["TMUX_TMPDIR"] = "/tmp"
+            status.tmux_output("list-clients")
+            self.assertEqual(run.call_args.kwargs["env"]["TMUX_TMPDIR"], str(path))
+            path.chmod(0o755)
+            for lookup in (safe.select_server, lambda: status.tmux_output("list-clients")):
+                with self.assertRaises(ValueError):
+                    lookup()
+            path.rmdir()
+            path.symlink_to(td)
+            with self.assertRaises(ValueError):
+                safe.select_server()
+
+    def test_history_is_explicit_and_never_a_task_or_latest_session(self):
+        s = self.safe
+        uid = "12345678-1234-1234-1234-123456789abc"
+        for kind, alias, expected in [
+            ("codex", "secondary", ["run", "codex", "secondary", "--", "--no-daemon", "resume", uid]),
+            ("claude", None, ["run-default", "claude", "--", "--resume", uid]),
+            ("gemini", None, ["run-default", "gemini", "--", "--conversation", uid]),
+        ]:
+            self.assertEqual(s.command(kind, alias, uid)[1:], expected)
+        for kind, history in [("shell", uid), ("grok", uid), ("watch", uid), ("claude", ""),
+                              ("claude", "--continue"), ("gemini", uid + " task"), ("codex", "latest")]:
+            with self.assertRaises(ValueError):
+                s.start(kind, "secondary" if kind == "codex" else None, history)
+        row = dict(name=self.name, id="$1", attached=False)
+        launch = f"/usr/bin/python3 -I {s.__file__} inside 2f746d70 codex secondary --resume "
+        with patch.object(s, "pane_job", return_value=("32", "701", "95")), \
+                patch.object(subprocess, "check_output") as lookup:
+            lookup.return_value = self.detached(launch=launch + uid)
+            self.assertEqual(s.detached_target(row)[0]["pid"], 701)
+            lookup.return_value = self.detached(launch=launch + "--last")
+            with self.assertRaises(ValueError):
+                s.detached_target(row)
+
+    def test_recovery_binds_exact_core_terminal_server_and_pane(self):
+        s = self.safe
+        row = dict(name=self.name, id="$2", attached=False)
+        pid = os.getpid()
+        stamp = f"{pid} $2 {self.name} 100 0 1 1 0 0 0 %12 {pid}"
+        with patch.object(subprocess, "check_output", return_value=stamp) as probe:
+            key = s.recovery_key(row, "t1")
+            self.assertNotEqual(key, s.recovery_key(row, "t2"))
+            probe.return_value = stamp.replace("%12", "%15")
+            self.assertNotEqual(key, s.recovery_key(row, "t1"))
+            for change in ("1 1 1 0 0 0", "0 2 1 0 0 0", "0 1 2 0 0 0", "0 1 1 1 0 0", "0 1 1 0 1 0"):
+                probe.return_value = stamp.replace("0 1 1 0 0 0", change)
+                with self.assertRaises(ValueError):
+                    s.recovery_key(row, "t1")
+
+    def test_native_resume_arms_once_and_refuses_stale_or_shared_targets(self):
+        import base64
+        import hashlib
+        s = self.safe
+        row = dict(name=self.name, id="$2", attached=False)
+        token = "fixture-only-token-for-osc7577"
+        key = "a" * 64
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, HC_TERMINAL_ID="t2"), \
+                patch.object(s, "sessions", return_value=[row]), patch.object(os, "isatty", return_value=True), \
+                patch.object(s, "tab_context") as context, patch.object(s, "recovery_key", return_value=key) as identity, \
+                patch.object(os, "write", return_value=1) as send, patch.object(os, "execv", side_effect=SystemExit) as run:
+            path = Path(folder) / "t2"
+            context.return_value = path, 200, [20, "10"]
+            os.environ["OSC7577_TOKEN"] = token
+            with self.assertRaises(SystemExit):
+                s.attach(self.name)
+            self.assertNotIn("OSC7577_TOKEN", os.environ)
+            report = send.call_args.args[1].decode()
+            self.assertNotIn(token, path.read_text() + report)
+            self.assertTrue(report.startswith("\x1b]7577;") and report.endswith("\x1b\\"))
+            body, mac = report[len("\x1b]7577;"):-2].split(":mac=")
+            self.assertEqual(mac, hashlib.sha256((body + ":" + token).encode()).hexdigest())
+            argv = [base64.b64decode(a).decode() for a in body.split(":argv=")[1].split(",")]
+            self.assertEqual(argv, [str(Path(s.__file__).resolve()), "recover", self.name, key])
+            run.reset_mock()
+            for created, owner, current in [(200, 20, key), (201, 21, key), (200, 21, "b" * 64)]:
+                context.return_value = path, created, [owner, "10"]
+                identity.return_value = current
+                os.environ["OSC7577_TOKEN"] = token
+                with self.assertRaises(ValueError):
+                    s.attach(self.name, expected=key)
+            run.assert_not_called()
+            row["attached"] = True
+            with self.assertRaises(ValueError):
+                s.attach(self.name, expected=key)
+            with self.assertRaises(SystemExit):
+                s.attach(self.name, share=True)
+            self.assertEqual(send.call_count, 1)
+
+    def test_second_loss_recovers_but_an_intentional_detach_forgets(self):
+        s = self.safe
+        key = "b" * 64
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, HC_TERMINAL_ID="t2"), \
+                patch.object(s, "tab_context") as context, patch.object(s, "check_server"), patch.object(s, "attach") as attach:
+            path = Path(folder) / "t2"
+            s.remember_tab(path, 200, [20, "10"], self.name, key)
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+            context.return_value = path, 200, [21, "30"]
+            s.restore_tab()
+            attach.assert_called_once_with(self.name, expected=key)
+            context.return_value = path, 200, [20, "10"]
+            s.restore_tab()
+            self.assertFalse(path.exists())
+            self.assertEqual(attach.call_count, 1)
+
     def test_exact_targets_only(self):
         safe = self.safe
         output = f"$1 unrelated 0 8\n$2 {self.name} 0 9\n$3 {self.name};bad 0 10\n".encode()

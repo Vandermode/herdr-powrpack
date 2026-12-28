@@ -384,23 +384,68 @@ For one direct launch, press **N** before the agent digit. Reopening the
 menu restores the tmux default. If the helper or program is unavailable,
 the menu requires this explicit choice before launching without protection.
 
-On the Linux host, install the three helpers from this checkout after installing
-remote Switchr. Run `python3 -I scripts/herdr-safe.py install` as the
-same user. Use the default tmux socket, tmux 3.2a or newer, and systemd
-with cgroup v2. If no server is running, open an independent SSH login
-outside Herdr and run `tmux new -d -s anchor`. Run
-`~/.local/bin/herdr-safe list` to check the server. The helper requires a
-login scope and checks that tmux will stay up without clients. It never
-changes global tmux options or systemd policy.
+On the Linux host, install remote Switchr, then run
+`python3 -I scripts/herdr-safe.py install` from this checkout as the same
+user. Use tmux 3.2a or newer and systemd with cgroup v2. Start tmux from
+a separate SSH login outside Herdr. The helper checks the login scope
+and requires tmux to stay up without clients. It leaves global tmux
+options and systemd policy alone.
 
-For a Bash login that sources `~/.bashrc`, you can run
-`python3 -I scripts/fast-resume.py install` on the Linux host. This opt-in
-step backs up the file under `~/.local/state/herdr-powrpack/` and adds a
-guard at the top. A Herdr attach or share skips the remaining Bash rc
-setup, including Conda and NVM. The original helper still checks the target.
-New terminals, fresh agents and ordinary SSH logins load their usual profile.
-Run `python3 -I scripts/fast-resume.py remove` to remove the guard while
-preserving later edits. Other shells can use the menu without this step.
+By default the helper uses the standard tmux server. If it is missing,
+start it with `tmux new -d -s anchor`. To keep Herdr independent of tools
+that restart that server, use the following commands in your SSH login
+before starting any managed sessions. Switching sockets hides the previous
+list and does not move any running process.
+
+```sh
+mkdir -p -m 700 "$HOME/.local/state/herdr-powrpack/private-tmux"
+~/.local/bin/herdr-safe start-private
+~/.local/bin/herdr-safe list
+```
+
+The directory selects a private socket for both the launcher and status relay.
+The private server starts with an empty tmux configuration and one sleeping
+anchor. After a reboot, repeat only `~/.local/bin/herdr-safe start-private`
+over SSH and reopen **+**. It leaves a running server alone. To switch back,
+finish all private sessions first, then move the private directory aside
+after that server has exited.
+
+**Automatic recovery.** On a compatible Herdr Core, a new or reconnected
+persistent tab registers a resume command for its specific tmux pane.
+If the terminal holder exits, Core can attach to the same process in
+the original kept tab. Recovery checks the terminal, server, session,
+pane and process identities. It skips shared clients, split layouts,
+monitors and changed targets. An intentional detach stays detached.
+Use **+ → R** for the most recent detached task, or **+ → T** to pick one.
+If the host or tmux server itself stopped, only saved history may remain.
+After confirming the original process has ended, an explicit history ID
+can reopen a conversation in its project directory. Choose the correct
+account. Run just the matching command with a full conversation UUID in
+`$conversation_id`.
+
+| Program | Reopen one saved conversation |
+| --- | --- |
+| Codex | `~/.local/bin/herdr-safe new codex secondary --resume "$conversation_id"` |
+| Claude Code | `~/.local/bin/herdr-safe new claude --resume "$conversation_id"` |
+| Gemini | `~/.local/bin/herdr-safe new gemini --resume "$conversation_id"` |
+
+**Faster Bash startup.** For a Bash login that sources `~/.bashrc`, run
+`python3 -I scripts/fast-resume.py install` on the Linux host. This
+opt-in step saves a backup under `~/.local/state/herdr-powrpack/`.
+A reconnect skips the rest of Bash startup, including Conda and NVM.
+The guard also handles a second holder loss when Core opens a plain
+Bash instead of replaying a resume command. It uses a private record
+beside the Core socket, without capturing commands, prompts or tokens.
+
+If recovery opens many ordinary shells, use
+`python3 -I scripts/fast-resume.py install --conda-prefix "$HOME/anaconda3"`
+with your actual prefix. The installer checks the stock Bash block, hook
+and standard base activation before writing anything. Eligible Herdr shells
+source the Conda profile and apply the verified base settings without
+running the Conda CLI. Existing environments, ordinary SSH logins and fresh
+agent launches keep their usual startup. Run the installer again after
+a Conda update. Use `python3 -I scripts/fast-resume.py remove` to remove
+both Bash changes and preserve unrelated edits.
 
 - On a persistent **Terminal** or agent tab, use **×**, right-click **Close** or the
   standard tab-close shortcut (**Ctrl+Shift+W**, **Cmd+W** on macOS).

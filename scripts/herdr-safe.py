@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Start and reattach only Herdr-managed sessions on an independent Linux tmux server."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import re
 import secrets
 import shlex
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,23 @@ def tmux(*args):
     return [TMUX, "-N", *args]
 
 
+def select_server():
+    # Opt in by creating this private directory from an independent SSH
+    # login. Never follow a nested client's socket or change the default.
+    os.environ.pop("TMUX", None)
+    os.environ.pop("TMUX_TMPDIR", None)
+    path = Path.home() / ".local/state/herdr-powrpack/private-tmux"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError("The private tmux directory must be owned by you and mode 0700.")
+    if len(os.fsencode(path / f"tmux-{os.getuid()}" / "default")) >= 108:
+        raise ValueError("The private tmux socket path is too long.")
+    os.environ["TMUX_TMPDIR"] = str(path)
+
+
 def check_group(pid):
     proc = Path("/proc") / str(pid)
     if proc.stat().st_uid != os.getuid():
@@ -38,11 +57,25 @@ def check_group(pid):
 def check_server():
     result = subprocess.run(tmux("display-message", "-p", "#{pid}"), capture_output=True, text=True, timeout=5)
     if result.returncode or not result.stdout.strip().isdigit():
+        if os.environ.get("TMUX_TMPDIR"):
+            raise ValueError("In a separate SSH login run ~/.local/bin/herdr-safe start-private, then reopen +.")
         raise ValueError("Start tmux from a separate SSH login first: tmux new -d -s anchor")
     check_group(int(result.stdout))
     exit_on_detach = subprocess.check_output(tmux("show-options", "-sv", "exit-unattached"), timeout=5)
     if exit_on_detach.strip() != b"off":
         raise ValueError("tmux exit-unattached must be off to keep sessions running.")
+
+
+def start_private():
+    # Only a direct request from a login scope can start a new daemon.
+    # Never adopt, stop or change another server, even on a double click.
+    check_group("self")
+    if not os.environ.get("TMUX_TMPDIR"):
+        raise ValueError("First opt in with a private-tmux directory. See the persistent sessions guide.")
+    if subprocess.run(tmux("has-session"), capture_output=True, timeout=5).returncode:
+        subprocess.run([TMUX, "-f", "/dev/null", "new-session", "-d", "-s", "anchor",
+                        "/usr/bin/sleep", "infinity"], check=True, timeout=8)
+    check_server()
 
 
 def sessions():
@@ -103,7 +136,14 @@ def shell_identity(row, info):
     if not isinstance(args, list) or args[-3:] not in (
             ["herdr-safe", "new", "shell"], ["herdr-safe", "attach", row["session"]],
             ["herdr-safe", "share", row["session"]]):
-        raise ValueError("Unknown terminal launcher.")
+        # Core reports the fallback shell in argv on OSC 7577 recovery.
+        # The close verifier already proved the live tmux client, address
+        # and foreground PID. Require the helper's recovery marker too.
+        if args != ["/bin/bash"] or not row.get("client"):
+            raise ValueError("Unknown terminal launcher.")
+        env = (Path("/proc") / str(row["client"]) / "environ").read_bytes().split(b"\0")
+        if b"HERDR_RECOVERED_SESSION=" + row["session"].encode() not in env:
+            raise ValueError("Unknown terminal launcher.")
     raw = subprocess.check_output(tmux("display-message", "-pt", row["pane"],
         "#{pane_pid} #{pane_tty} #{pane_start_command}"), text=True, timeout=3)
     pid, tty, launch = raw.rstrip("\n").split(" ", 2)
@@ -172,6 +212,9 @@ def detached_target(session):
         if text.isprintable() and 0 < len(text) <= 512 and text.strip() not in ("", socket.gethostname()):
             session["threadTitle"] = text.strip()
     args = shlex.split(launch.decode())
+    if len(args) >= 8 and args[-2] == "--resume":
+        history_args(kind, args[-1])
+        args = args[:-2]
     if (len(args) not in (6, 7) or args[:4] != ["/usr/bin/python3", "-I", str(Path(__file__).resolve()), "inside"]
             or not re.fullmatch(r"2f(?:[0-9a-f]{2})*", args[4]) or args[5] != kind
             or (kind == "codex" and args[6:] != [alias])
@@ -262,18 +305,31 @@ def end_session(row, stamp, token, expected):
     raise ValueError("The pane closed but its process has not exited yet.")
 
 
-def command(kind, account=None):
+def history_args(kind, history):
+    if history is None:
+        return []
+    if not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", history):
+        raise ValueError("Expected a specific saved conversation ID.")
+    if kind == "codex":
+        return ["resume", history]
+    if kind in ("claude", "gemini"):
+        return ["--", "--resume" if kind == "claude" else "--conversation", history]
+    raise ValueError("This program cannot reopen a saved conversation.")
+
+
+def command(kind, account=None, history=None):
+    extra = history_args(kind, history)
     switchr = str(BIN / "herdr-switchr")
     if kind == "codex":
         if not account or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", account):
             raise ValueError("Select a registered Codex account.")
-        return [switchr, "run", "codex", account, "--", "--no-daemon"]
+        return [switchr, "run", "codex", account, "--", "--no-daemon", *extra]
     if kind in ("claude", "gemini"):
         if account is not None:
             if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", account):
                 raise ValueError("Select a registered account.")
-            return [switchr, "run", kind, account]
-        return [switchr, "run-default", kind]
+            return [switchr, "run", kind, account, *extra]
+        return [switchr, "run-default", kind, *extra]
     if account is not None:
         raise ValueError("Unexpected account.")
     if kind == "shell":
@@ -350,29 +406,163 @@ def configure_codex(account):
         print("Could not configure Codex scrolling or colors.", file=sys.stderr)
 
 
-def inside(directory, kind, account):
+def inside(directory, kind, account, history=None):
     # Recheck inside the new pane in case the server changed since discovery.
     check_group("self")
     os.chdir(os.fsdecode(bytes.fromhex(directory)))
-    argv = command(kind, account)
+    argv = command(kind, account, history)
     os.environ["PATH"] = f"{BIN}:/usr/local/bin:/usr/bin:/bin"
     os.environ["PWD"] = os.getcwd()
     configure_term()
     if kind == "codex":
         configure_codex(account)
     for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "SWITCHR_AGY_PROFILE",
+                "OSC7577_TOKEN", "HERDR_RECOVERED_SESSION",
                 "HC_TERMINAL", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HC_SESSION", "HC_SCOPE"):
         os.environ.pop(key, None)
     status_pipe(kind)
     os.execv(argv[0], argv)
 
 
-def attach(name, *, share=False):
+def tab_context(address):
+    # Ask the same Core that launched this terminal. Never start a server
+    # or look up a matching number on another machine.
+    raw = os.environ.get("HC_TERMINAL_SOCKET", "")
+    sock = Path(raw)
+    if (not re.fullmatch(r"t[0-9a-z]{1,24}", address) or not sock.is_absolute()
+            or sock.is_symlink() or not sock.is_socket() or sock.stat().st_uid != os.getuid()):
+        raise ValueError("Missing local Herdr socket.")
+    with socket.socket(socket.AF_UNIX) as stream:
+        stream.settimeout(2)
+        stream.connect(raw)
+        with stream.makefile("rb") as reader:
+            for method, params in (("hello", {"generation": 1}), ("terminal.get", {"terminal": address})):
+                req = dict(jsonrpc="2.0", id=method, method=method, params=params)
+                stream.sendall(json.dumps(req).encode() + b"\n")
+                reply = json.loads(reader.readline(1024 * 1024))
+                if reply.get("id") != method or not isinstance(reply.get("result"), dict):
+                    raise ValueError("Cannot confirm terminal identity.")
+    info = reply["result"]
+    pid = info.get("pid")
+    if (info.get("address") != address or info.get("state") != "live" or not info.get("keep")
+            or type(info.get("created_ms")) is not int or pid not in (os.getpid(), os.getppid())):
+        raise ValueError("Not the original kept terminal.")
+    path = Path(raw + ".herdr-safe")
+    path.mkdir(mode=0o700, exist_ok=True)
+    if path.is_symlink() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
+        raise ValueError("Unsafe Herdr runtime directory.")
+    birth = (Path("/proc") / str(pid) / "stat").read_text().rsplit(") ", 1)[1].split()[19]
+    return path / address, info["created_ms"], [pid, birth]
+
+
+def remember_tab(path, created, owner, name, key):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as tmp:
+        json.dump(dict(created=created, owner=owner, name=name, key=key), tmp)
+    try:
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def saved_tab(path, created):
+    if (path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid()
+            or path.stat().st_mode & 0o077 or path.stat().st_size > 1024):
+        raise ValueError("No private recovery record.")
+    record = json.loads(path.read_bytes())
+    if (not isinstance(record, dict) or record.get("created") != created
+            or not isinstance(record.get("name"), str) or not SESSION.fullmatch(record["name"])
+            or not isinstance(record.get("key"), str) or not re.fullmatch("[a-f0-9]{64}", record["key"])):
+        raise ValueError("Discarded stale recovery record.")
+    return record
+
+
+def restore_tab(forget=False):
+    # Core deliberately falls back to a plain shell on closely spaced
+    # failures. This path is only entered by the new top-level Bash.
+    path, created, owner = tab_context(os.environ.get("HC_TERMINAL_ID", ""))
+    record = saved_tab(path, created)
+    if record.get("owner") == owner:
+        # Normal detach: the launch wrapper exec'd Bash in the same PID.
+        path.unlink()
+        return
+    if forget:
+        return
+    check_server()
+    attach(record["name"], expected=record["key"])
+
+
+def recovery_key(row, address):
+    # Stable across client and holder loss. A new tmux server, pane or
+    # terminal must never inherit a resume command just by reusing a name.
+    sid = row["id"]
+    if row["attached"] or not re.fullmatch(r"\$[0-9]+", sid):
+        raise ValueError("Session is already attached or changed.")
+    fmt = ("#{pid} #{session_id} #{session_name} #{session_created} #{session_attached} "
+           "#{session_windows} #{window_panes} #{window_linked} #{session_grouped} "
+           "#{pane_dead} #{pane_id} #{pane_pid}")
+    stamp = subprocess.check_output(tmux("display-message", "-pt", sid, fmt),
+                                    text=True, timeout=3).rstrip("\n")
+    match = re.fullmatch(r"([0-9]+) " + re.escape(sid + " " + row["name"]) +
+                         r" [0-9]+ 0 1 1 0 0 0 %[0-9]+ ([0-9]+)", stamp)
+    if not match:
+        raise ValueError("Session changed, is shared or has multiple panes.")
+    identity = [address, stamp, Path("/proc/sys/kernel/random/boot_id").read_text().strip()]
+    for pid in match.groups():
+        proc = Path("/proc") / pid
+        if proc.stat().st_uid != os.getuid():
+            raise ValueError("Unexpected process owner.")
+        identity.append((proc / "stat").read_text().rsplit(") ", 1)[1].split()[19])
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def report_recovery(row, expected=None):
+    # Herdr Core keeps this OSC 7577 record while this PID owns the client.
+    # A normal detach ends that PID. A lost holder runs the fixed helper
+    # again in the original tab. Never put the token or a prompt in argv.
+    address = os.environ.get("HC_TERMINAL_ID", "")
+    token = os.environ.pop("OSC7577_TOKEN", "")
+    if (not re.fullmatch(r"t[0-9a-z]{1,24}", address) or not os.isatty(0) or not os.isatty(1)
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{22,64}", token)):
+        if expected is not None:
+            raise ValueError("Missing Herdr terminal for recovery.")
+        return
+    try:
+        path, created, owner = tab_context(address)
+        key = recovery_key(row, address)
+        if expected is not None and (not re.fullmatch(r"[0-9a-f]{64}", expected)
+                                     or not secrets.compare_digest(expected, key)):
+            raise ValueError("Original session changed. Use Persistent sessions to reconnect.")
+        if expected is not None:
+            prior = saved_tab(path, created)
+            if prior["key"] != expected or prior["name"] != row["name"] or prior.get("owner") == owner:
+                raise ValueError("No matching lost terminal.")
+        remember_tab(path, created, owner, row["name"], key)
+        argv = [str(Path(__file__).resolve()), "recover", row["name"], key]
+        encoded = ",".join(base64.b64encode(arg.encode()).decode() for arg in argv)
+        body = f"pid={os.getpid()}:time={int(time.time())}:argv={encoded}"
+        mac = hashlib.sha256((body + ":" + token).encode()).hexdigest()
+        os.write(1, f"\x1b]7577;{body}:mac={mac}\x1b\\".encode())
+        if expected is not None:
+            os.environ["HERDR_RECOVERED_SESSION"] = row["name"]
+    except (ValueError, OSError, subprocess.SubprocessError):
+        if expected is not None:
+            raise
+        # Older cores and nonstandard layouts retain manual reconnect.
+        print("Automatic recovery unavailable for this session.", file=sys.stderr)
+
+
+def attach(name, *, share=False, expected=None):
     if SESSION.fullmatch(name):
         for row in sessions():
             if row["name"] == name:
                 if row["attached"] and not share:
                     raise ValueError("Already attached. Use Persistent sessions to explicitly share this terminal.")
+                os.environ.pop("HERDR_RECOVERED_SESSION", None)
+                if not share and SESSION.fullmatch(name)[2] != "watch":
+                    report_recovery(row, expected)
+                elif expected is not None:
+                    raise ValueError("Cannot restore a shared client or monitor.")
+                os.environ.pop("OSC7577_TOKEN", None)
                 # Exact name, no detaching other clients or changing their SSH environment.
                 os.execv(TMUX, tmux("attach-session", "-E", "-t", "=" + name))
     raise ValueError("That session has ended. Reopen Persistent sessions to refresh.")
@@ -393,8 +583,8 @@ def display_options():
     return flags
 
 
-def start(kind, account):
-    command(kind, account)
+def start(kind, account, history=None):
+    command(kind, account, history)
     cwd = Path.cwd()
     folder = re.sub(r"[^A-Za-z0-9_-]", "_", cwd.name)[:28] or "home"
     label = kind + ("-" + account if kind == "codex" else "")
@@ -404,6 +594,8 @@ def start(kind, account):
     args = ["/usr/bin/python3", "-I", str(Path(__file__).resolve()), "inside", os.getcwdb().hex(), kind]
     if account:
         args.append(account)
+    if history is not None:
+        args.extend(["--resume", history])
     display = display_options()
     if kind == "codex":
         colors = terminal_colors(os.environ.get("HERDR_TMUX_COLORS", ""))
@@ -474,6 +666,9 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("install")
     actions.add_parser("install-theme")
+    actions.add_parser("start-private", help="bring up the opted-in tmux server from an independent SSH login")
+    actions.add_parser("restore-tab")
+    actions.add_parser("forget-tab")
     actions.add_parser("list")
     for action in ("close-info", "end"):
         sub = actions.add_parser(action)
@@ -484,6 +679,9 @@ def main():
     sub = actions.add_parser("end-detached")
     sub.add_argument("name")
     sub.add_argument("token")
+    sub = actions.add_parser("recover")
+    sub.add_argument("name")
+    sub.add_argument("key")
     for action in ("attach", "share"):
         actions.add_parser(action).add_argument("name")
     for action in ("new", "inside"):
@@ -492,6 +690,7 @@ def main():
             sub.add_argument("directory")
         sub.add_argument("kind")
         sub.add_argument("account", nargs="?")
+        sub.add_argument("--resume", metavar="UUID")
     args = parser.parse_args()
     if args.action == "install-theme":
         install_theme()
@@ -500,10 +699,16 @@ def main():
         install()
         return
     if args.action == "inside":
-        inside(args.directory, args.kind, args.account)
+        inside(args.directory, args.kind, args.account, args.resume)
         return
-    os.environ.pop("TMUX", None)
-    os.environ.pop("TMUX_TMPDIR", None)
+    select_server()
+    if args.action == "start-private":
+        start_private()
+        print("Private tmux ready. Reopen + in Herdr.")
+        return
+    if args.action in ("restore-tab", "forget-tab"):
+        restore_tab(args.action == "forget-tab")
+        return
     check_server()
     if args.action == "list":
         print(json.dumps({"sessions": menu_sessions(), "grok": os.access(BIN / "grok", os.X_OK)}))
@@ -515,10 +720,12 @@ def main():
             end_session(row, stamp, token, args.token)
         print(json.dumps({"session": row["session"], "kind": row["kind"], "token": token,
                           "ended": args.action == "end"}))
+    elif args.action == "recover":
+        attach(args.name, expected=args.key)
     elif args.action in ("attach", "share"):
         attach(args.name, share=args.action == "share")
     else:
-        start(args.kind, args.account)
+        start(args.kind, args.account, args.resume)
 
 
 if __name__ == "__main__":

@@ -70,6 +70,17 @@ def tmux_output(*args, timeout=3):
     env = dict(os.environ)
     for key in ("TMUX", "TMUX_TMPDIR"):
         env.pop(key, None)
+    # Same opt-in as herdr-safe. Never silently redirect a missing private
+    # server to an unrelated default server.
+    path = Path.home() / ".local/state/herdr-powrpack/private-tmux"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("Unsafe private tmux directory.")
+        env["TMUX_TMPDIR"] = str(path)
     return subprocess.run([TMUX, "-N", *args], check=True, capture_output=True, env=env, timeout=timeout).stdout
 
 
