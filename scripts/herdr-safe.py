@@ -59,29 +59,18 @@ def sessions():
 
 
 def menu_sessions():
-    # Keep terminal-controlled titles out of list-sessions' line protocol,
-    # argv, and tab names. Ask only for detached, single-agent panes.
+    # One bounded lookup per detached task supplies both its display title
+    # and, when the pane is verifiable, its identity for a later confirmation.
     rows = sessions()
     deadline = time.monotonic() + .6
     for row in rows:
         if row["attached"] or time.monotonic() >= deadline:
             continue
-        label = SESSION.fullmatch(row["name"])[2]
-        program = {"claude": "claude", "gemini": "agy"}.get(label, "codex" if label.startswith("codex-") else None)
-        if not program:
-            continue
         try:
-            raw = subprocess.check_output(tmux("display-message", "-pt", row["id"],
-                "#{session_name} #{session_attached} #{session_windows} #{window_panes} #{pane_current_command} #{pane_title}"),
-                timeout=.2, stderr=subprocess.DEVNULL)
-            prefix = f"{row['name']} 0 1 1 {program} ".encode()
-            if not raw.startswith(prefix) or len(raw) > len(prefix) + 2049:
-                continue
-            title = raw[len(prefix):].removesuffix(b"\n").decode()
-            if title.isprintable() and 0 < len(title) <= 512 and title.strip() not in ("", socket.gethostname()):
-                row["threadTitle"] = title.strip()
-        except (OSError, UnicodeError, subprocess.SubprocessError):
-            pass
+            target, _, token = detached_target(row)
+            row.update(endToken=token, program=target["program"])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass  # An old, split or changing session can still be resumed.
     return rows
 
 
@@ -124,6 +113,13 @@ def shell_identity(row, info):
             or not re.fullmatch(r"2f(?:[0-9a-f]{2})*", argv[4]) or argv[5] != "shell"):
         raise ValueError("Unknown terminal pane.")
 
+    started, group, birth = pane_job(pid, tty)
+    if started != row["started"]:
+        raise ValueError("Terminal job changed.")
+    return tty, group, birth
+
+
+def pane_job(pid, tty):
     # Bind confirmation to the foreground job as well as the login shell.
     # A command can finish and another with the same name start in its place.
     device = os.stat(tty).st_rdev
@@ -139,9 +135,66 @@ def shell_identity(row, info):
     root = job(pid)
     group = root[5]
     front = root if group == pid else job(group)
-    if root[19] != row["started"] or front[2] != group or front[5] != group:
+    if front[2] != group or front[5] != group:
         raise ValueError("Terminal job changed.")
-    return tty, group, front[19]
+    return root[19], group, front[19]
+
+
+def detached_target(session):
+    # No attached Herdr client exists. Verify the original herdr-safe inside
+    # launcher, the exact pane, and its foreground job instead. Never pass a
+    # display title or an unverified identifier into a tmux command.
+    name, sid = session["name"], session["id"]
+    match = SESSION.fullmatch(name)
+    if (not match or match[2] == "watch" or session["attached"] is not False
+            or not re.fullmatch(r"\$[0-9]+", sid)):
+        raise ValueError("Not a detached Herdr task.")
+    kind, _, alias = match[2].partition("-")
+    raw = subprocess.check_output(tmux("display-message", "-pt", sid,
+        GUARD + "\t#{pane_tty}\t#{pane_start_command}\t#{pane_title}"),
+        timeout=.2, stderr=subprocess.DEVNULL)
+    stamp, tty, launch, title = raw.removesuffix(b"\n").split(b"\t", 3)
+    stamp, tty = stamp.decode("ascii"), tty.decode("ascii")
+    pattern = (r"[0-9]+_" + re.escape(sid) + "_" + re.escape(name) +
+               r"_[0-9]*_(%[0-9]+)_([1-9][0-9]*)_1_1_0_0_0_0__([A-Za-z0-9_.+-]{1,64})")
+    fields = re.fullmatch(pattern, stamp)
+    if not fields or not re.fullmatch(r"/dev/pts/[0-9]+", tty):
+        raise ValueError("Session changed or shared.")
+    pane, pid, program = fields.groups()
+    programs = {"codex": ("codex",), "claude": ("claude",), "gemini": ("agy",), "grok": ("grok", "agent-host")}
+    if kind != "shell":
+        if program not in programs[kind]:
+            raise ValueError("Agent changed.")
+        try:
+            text = title.decode() if len(title) <= 2048 else ""
+        except UnicodeDecodeError:
+            text = ""
+        if text.isprintable() and 0 < len(text) <= 512 and text.strip() not in ("", socket.gethostname()):
+            session["threadTitle"] = text.strip()
+    args = shlex.split(launch.decode())
+    if (len(args) not in (6, 7) or args[:4] != ["/usr/bin/python3", "-I", str(Path(__file__).resolve()), "inside"]
+            or not re.fullmatch(r"2f(?:[0-9a-f]{2})*", args[4]) or args[5] != kind
+            or (kind == "codex" and args[6:] != [alias])
+            or (len(args) == 7 and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", args[6]))
+            or (kind in ("shell", "grok") and len(args) != 6)):
+        raise ValueError("Unknown session launcher.")
+    started, group, birth = pane_job(pid, tty)
+    if int(pid) <= 1 or (kind != "shell" and group != pid):
+        raise ValueError("Foreground job changed.")
+    row = dict(session=name, pane=pane, pid=int(pid), started=started, kind=kind, program=program)
+    identity = ["detached", stamp, tty, started, group, birth]
+    return row, stamp, hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def end_detached(name, expected):
+    if not SESSION.fullmatch(name) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError("Invalid session confirmation.")
+    matches = [s for s in sessions() if s["name"] == name]
+    if len(matches) != 1:
+        raise ValueError("Session changed or already closed.")
+    row, stamp, token = detached_target(matches[0])
+    end_session(row, stamp, token, expected)
+    return dict(session=name, token=token, ended=True)
 
 
 def close_target(address, owner):
@@ -428,6 +481,9 @@ def main():
         sub.add_argument("owner")
         if action == "end":
             sub.add_argument("token")
+    sub = actions.add_parser("end-detached")
+    sub.add_argument("name")
+    sub.add_argument("token")
     for action in ("attach", "share"):
         actions.add_parser(action).add_argument("name")
     for action in ("new", "inside"):
@@ -451,6 +507,8 @@ def main():
     check_server()
     if args.action == "list":
         print(json.dumps({"sessions": menu_sessions(), "grok": os.access(BIN / "grok", os.X_OK)}))
+    elif args.action == "end-detached":
+        print(json.dumps(end_detached(args.name, args.token)))
     elif args.action in ("close-info", "end"):
         row, stamp, token = close_target(args.address, args.owner)
         if args.action == "end":

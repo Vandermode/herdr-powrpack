@@ -54,6 +54,13 @@ export function persistentRows(agents, data, codexLaunch = alias => helper("new"
         !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(session.threadTitle)) {
       row.threadTitle = session.threadTitle.trim();
     }
+    // A name/title is never enough to offer termination. Older helpers
+    // still supply ordinary reconnect rows without the optional proof.
+    if (!session.attached && !row.monitor && typeof session.endToken === "string" &&
+        /^[a-f0-9]{64}$/.test(session.endToken) && typeof session.program === "string" &&
+        /^[A-Za-z0-9_.+-]{1,64}$/.test(session.program)) {
+      row.end = { name: session.name, token: session.endToken, program: session.program };
+    }
     if (kind === "watch") {
       monitor = row;
       if (!row.hint) row.hint = "M";

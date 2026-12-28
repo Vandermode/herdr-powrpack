@@ -103,6 +103,7 @@ class SafeTest(unittest.TestCase):
                 patch.object(self.safe, "verified_clients", return_value=[self.row]), \
                 patch.object(subprocess, "check_output", side_effect=[f"701 {tty} {launch}\n", stamp]), \
                 patch.object(self.safe.os, "stat", return_value=SimpleNamespace(st_rdev=10, st_uid=os.getuid())), \
+                patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=os.getuid())), \
                 patch.object(Path, "read_text", process):
             return self.safe.close_target("t2", "101")
 
@@ -159,16 +160,64 @@ class SafeTest(unittest.TestCase):
                 self.safe.close_target(address, owner)
             lookup.assert_not_called()
 
+    def detached(self, stamp=None, value="Title", launch=None):
+        if stamp is None:
+            stamp = f"100_$1_{self.name}_123_%7_701_1_1_0_0_0_0__codex"
+        if launch is None:
+            launch = f"/usr/bin/python3 -I {self.safe.__file__} inside 2f746d70 codex secondary"
+        return f"{stamp}\t/dev/pts/5\t{launch}\t{value}\n".encode()
+
     def test_resume_titles_are_optional_and_only_queried_for_detached_agents(self):
         for value, valid in (("Research", True), ("two\nlines", False), ("\033]0;color", False),
                              ("x" * 513, False), ("", False)):
             rows = [dict(name=self.name, id="$1", attached=False), dict(name=self.name, id="$2", attached=True)]
             with patch.object(self.safe, "sessions", return_value=rows), \
-                    patch.object(subprocess, "check_output", return_value=f"{self.name} 0 1 1 codex {value}\n".encode()) as query:
+                    patch.object(subprocess, "check_output", return_value=self.detached(value=value)) as query, \
+                    patch.object(self.safe, "pane_job", return_value=("32", "701", "95")):
                 data = self.safe.menu_sessions()
                 self.assertEqual(data[0].get("threadTitle"), value if valid else None)
+                self.assertEqual(len(data[0]["endToken"]), 64)
                 self.assertNotIn("threadTitle", data[1])
+                self.assertNotIn("endToken", data[1])
                 self.assertEqual(query.call_count, 1)
+
+    def test_end_detached_rechecks_identity_foreground_and_empty_client_list(self):
+        s = self.safe
+        row = dict(name=self.name, id="$1", attached=False)
+        with patch.object(s, "sessions", return_value=[row]), \
+                patch.object(s, "pane_job", return_value=("32", "701", "95")) as job, \
+                patch.object(subprocess, "check_output", return_value=self.detached()) as tmux, \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            token = s.menu_sessions()[0]["endToken"]
+            for field, new in [("attached", True), ("id", "$2")]:
+                with patch.dict(row, {field: new}), self.assertRaises(ValueError):
+                    s.end_detached(self.name, token)
+            for old, new in [(b"_0__codex", b"_1_/dev/pts/1_codex"), (b"_1_1_0_0", b"_1_2_0_0"),
+                             (b"_1_1_0_0", b"_1_1_1_0"), (b"_1_1_0_0", b"_1_1_0_1"),
+                             (b"%7_", b"%8_"), (b"codex secondary", b"codex main"),
+                             (b"__codex", b"__codex,#{pid}"), (b"_123_", b"_124_")]:
+                tmux.return_value = self.detached().replace(old, new)
+                with self.subTest(change=new), self.assertRaises(ValueError):
+                    s.end_detached(self.name, token)
+            tmux.return_value = self.detached()
+            for changed in (("33", "701", "95"), ("32", "702", "95"), ("32", "701", "96")):
+                job.return_value = changed
+                with self.assertRaises(ValueError):
+                    s.end_detached(self.name, token)
+            self.assertTrue(all(c.args[0][2] == "display-message" for c in tmux.call_args_list))
+            job.return_value = ("32", "701", "95")
+            tmux.side_effect = [self.detached(), b"refused\n"]
+            with self.assertRaises(ValueError):
+                s.end_detached(self.name, token)
+            tmux.side_effect = [self.detached(value="Different title #{pid}"), b""]
+            with patch.object(Path, "read_text", side_effect=FileNotFoundError):
+                receipt = s.end_detached(self.name, token)
+            self.assertEqual(receipt, dict(session=self.name, token=token, ended=True))
+            sent = tmux.call_args.args[0]
+            self.assertEqual(sent[:6], s.tmux("if-shell", "-F", "-t", "%7"))
+            self.assertIn("_1_1_0_0_0_0__codex", sent[6])
+            self.assertNotIn("Different title", sent[6])
+            self.assertEqual(sent[7], "kill-pane -t %7")
 
     def test_protected_account_aliases_are_not_shell_code(self):
         for kind in ("claude", "gemini"):

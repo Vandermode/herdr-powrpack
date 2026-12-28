@@ -137,10 +137,11 @@ def connect(home, layout, herdr_app, local_switchr):
         native = replace_once(native, 'this.agents.filter(a => a.installed)',
                               'this.agentChoices().filter(a => a.installed)')
         native = replace_once(native, '.child("Start an agent")',
-                              '.child(this.useTmux ? "Start an agent · tmux" : "Start an agent")')
+                              '.child(this.tasks.length ? "Resume on this machine" : this.agentHeading)')
+        native = replace_once(native, '.children(choices.map(',
+                              '.when(this.remote, el => el.children(this.reconnectRows()))\n        .children(choices.map(')
         native = replace_once(native, '.when(this.failed || this.agents.length === 0,',
-                              '''.when(this.remote, el => el.children(this.reconnectRows()))
-        .when(this.failed || this.agentChoices().length === 0,''')
+                              '.when(this.failed || this.agentChoices().length === 0,')
         native = replace_once(native, '"Checking installed agents…"',
                               '(this.useTmux && this.sessionError ? "tmux unavailable · N for standard launch" : "Checking installed agents…")')
         native = replace_once(native, '.child(this.row("space",', '''.when(this.remote, el => el.child(this.row("persistent",

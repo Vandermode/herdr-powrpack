@@ -27,10 +27,14 @@ export default class SwitchrMenu extends NativeMenu {
       this.sessionError = "Reopen this menu in the remote space.";
       return;
     }
+    // The tmux list is sufficient for reconnecting. Agent discovery can
+    // start a login shell, so let the menu respond before it completes.
+    if (this.remote) cx.spawn(async cx => {
+      this.sessionData = await this.listSessions(on);
+      this.refreshSessions();
+      cx.notify();
+    });
     cx.spawn(async cx => {
-      // Fetch the session list in parallel with account discovery. Never expose
-      // provisional direct-launch shortcuts while waiting for the remote check.
-      const lookup = this.remote ? this.listSessions(on) : null;
       // Leave digits unassigned until discovery finishes so an async refresh
       // cannot move an already displayed shortcut to another account.
       let agents = [];
@@ -52,15 +56,18 @@ export default class SwitchrMenu extends NativeMenu {
         }
       }
       this.agents = agentMenu(agents, codex, enabled ? launcher : null);
-      if (lookup) {
-        const data = await lookup;
-        try {
-          if (data !== null) this.sessions = persistentRows(this.failed ? [] : this.agents, data,
-            alias => protectedAccount("codex", alias, theme()));
-        } catch { this.sessionError = "Invalid response from herdr-safe."; }
-      }
+      this.agentsReady = true;
+      this.refreshSessions();
       cx.notify();
     });
+  }
+
+  refreshSessions() {
+    if (!this.sessionData) return;
+    try {
+      this.sessions = persistentRows(this.failed ? [] : this.agents, this.sessionData,
+        alias => protectedAccount("codex", alias, theme()));
+    } catch { this.sessionError = "Invalid response from herdr-safe."; }
   }
 
   async listSessions(on) {
@@ -81,6 +88,8 @@ export default class SwitchrMenu extends NativeMenu {
   get useTmux() { return this.remote && !this.standard; }
 
   get tasks() { return detachedTasks(this.sessions); }
+
+  get agentHeading() { return this.useTmux ? "Start an agent · tmux" : "Start an agent"; }
 
   get extraHeight() {
     return this.remote ? 62 + (this.tasks.length ? 32 + this.tasks.reduce((n, row) => n + (row.threadTitle ? 46 : 31), 0) : 0) : 0;
@@ -135,22 +144,106 @@ export default class SwitchrMenu extends NativeMenu {
   reconnectRows() {
     const tasks = this.tasks;
     if (!tasks.length) return [];
-    return [div().px(9).pt(6).pb(3).text_size(11).text_color(theme().dim).child("Resume on this machine"),
-      ...tasks.map((row, i) => this.resumeRow("resume-" + i, row, true))];
+    // New launch choices go below the targets that are already clickable.
+    return [...tasks.map((row, i) => this.resumeRow("resume-" + i, row, true)),
+      div().flex_none().px(9).pt(6).pb(3).text_size(11).text_color(theme().dim).child(this.agentHeading)];
   }
 
   resumeRow(id, row, compact = false) {
     const name = compact && row.name.length > 26 ? row.shortName : row.name;
-    if (!row.threadTitle) return this.row(id, this.sessionIcon(row), name, () => this.openSession(row), row.hint);
     const t = theme();
-    return h_flex().id(id).h(46).flex_none().px(9).gap(10).rounded(7).items_center()
-      .hover(s => s.bg(t.selected)).cursor_pointer().tooltip(row.threadTitle)
+    // Separate hit targets. The end button must never fire the resume action.
+    const launch = h_flex().id(id).min_w(0).flex_1().h_full().px(9).gap(10).rounded(7).items_center()
+      .hover(s => s.bg(t.selected)).cursor_pointer().tooltip(row.threadTitle || row.name)
       .on_click(() => { closeOverlay(props().overlay); this.openSession(row); })
       .child(this.sessionIcon(row).flex_none())
       .child(v_flex().min_w(0).flex_1()
-        .child(div().truncate().text_color(t.foreground).child(row.threadTitle))
-        .child(div().truncate().text_size(11).text_color(t.muted).child(name)))
-      .child(div().text_size(11).text_color(t.dim).child(row.hint));
+        .child(div().truncate().text_color(t.foreground).child(row.threadTitle || name))
+        .when(Boolean(row.threadTitle), el => el.child(div().truncate().text_size(11).text_color(t.muted).child(name))))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(row.hint));
+    const end = (_e, cx) => {
+      cx.stop_propagation();
+      if (!row.end || this.confirm) return;
+      this.confirm = row;
+      this.handle.focus();
+      cx.notify();
+    };
+    return h_flex().h(row.threadTitle ? 46 : 31).w_full().flex_none().items_center().child(launch)
+      .when(Boolean(row.end), el => el.child(h_flex().id("end-" + id).size(24).flex_none().mr(3)
+        .items_center().justify_center().rounded(6).cursor_pointer().text_color(t.muted)
+        .hover(s => s.bg(t.hover).text_color(t.blocked))
+        .accessibility_label("End session " + row.name).tooltip("End session · " + row.name)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(end)
+        .child(svg("mods/pane/close.svg").size(13))));
+  }
+
+  sameSpace() {
+    const active = spaces().find(s => s.active);
+    return Boolean(this.spaceId && active?.id === this.spaceId && (active.machine ?? null) === this.machine);
+  }
+
+  dismissEnd(cx) {
+    if (this.ending) return;
+    this.confirm = null;
+    this.endError = false;
+    cx.notify();
+  }
+
+  endDetached(cx) {
+    if (!this.confirm || this.ending || this.endError) return;
+    const { name, token } = this.confirm.end;
+    if (!this.remote || !this.sameSpace() || !this.sessions?.resume.some(
+      row => row.end?.name === name && row.end.token === token)) {
+      this.endError = true;
+      cx.notify();
+      return;
+    }
+    this.ending = true;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const [cmd, ...args] = helper("end-detached", name, token);
+        const res = await exec(cmd, args, { on: this.machine, timeout: 20000 });
+        const data = res.code === 0 && JSON.parse(res.stdout);
+        if (data.ended !== true || data.session !== name || data.token !== token) throw new Error("Changed");
+        // Keep the menu open for another cleanup. Reassign R only after
+        // the server confirms that this exact session has ended.
+        this.sessionData.sessions = this.sessionData.sessions.filter(s => s.name !== name);
+        this.refreshSessions();
+        this.confirm = null;
+      } catch {
+        this.endError = true;
+      }
+      this.ending = false;
+      cx.notify();
+    });
+  }
+
+  renderEnd() {
+    const row = this.confirm, t = theme(), canEnd = !this.ending && !this.endError;
+    const button = (id, label, action, danger) => h_flex().id(id).h(31).px(9).items_center()
+      .border(1).border_color(t.border).rounded(6).cursor_pointer().hover(s => s.bg(t.hover))
+      .accessibility_label(label).text_color(danger ? t.blocked : t.foreground)
+      .on_click((_e, cx) => action(cx)).child(label);
+    return v_flex().id("end-detached").track_focus(this.handle).w_full().p(13).gap(8)
+      .text_size(13).bg(t.popover).text_color(t.foreground)
+      .on_key_down((e, cx) => {
+        if (e.key !== "enter" && e.key !== "escape") return;
+        cx.stop_propagation();
+        if (e.key === "escape") this.dismissEnd(cx);
+        else if (canEnd && !e.is_held && !Object.values(e.modifiers).some(Boolean)) this.endDetached(cx);
+      })
+      .child(div().font_semibold().text_size(15).child("End this session?"))
+      .when(Boolean(row.threadTitle), el => el.child(div().truncate().tooltip(row.threadTitle).child(row.threadTitle)))
+      .child(div().child(row.name))
+      .child(div().text_color(t.muted).truncate().child(row.end.program + " · " + this.machine))
+      .child(div().child(this.ending ? "Waiting for the session to exit…" : this.endError ?
+        "Could not confirm the exit. Reopen the menu to check the session." :
+        "Closes tmux and may interrupt running work. Separate background jobs can keep running."))
+      .when(!this.ending, el => el.child(h_flex().w_full().mt(4).items_center()
+        .child(button("cancel-end", this.endError ? "Dismiss" : "Cancel", cx => this.dismissEnd(cx)))
+        .child(div().flex_1())
+        .when(canEnd, buttons => buttons.child(button("confirm-end", "End session  ↵", cx => this.endDetached(cx), true)))));
   }
 
   sessionIcon(row) {
@@ -165,6 +258,7 @@ export default class SwitchrMenu extends NativeMenu {
   }
 
   render(cx) {
+    if (this.confirm) return this.renderEnd();
     if (!this.persistent) return super.render(cx);
     const t = theme();
     const root = v_flex().id("persistent").track_focus(this.handle).size_full().p(12).gap(5)
@@ -183,21 +277,21 @@ export default class SwitchrMenu extends NativeMenu {
       this.openSession(row);
     }).child(label("Ctrl+B then D to detach. Exit the program to end it."))
       .child(v_flex().min_h(0).flex_1().overflow_y_scrollbar()
-        .children(rows("start", start))
-        .when(this.failed, el => el.child(label("Agent lookup failed. You can still reconnect.")))
-        .child(div().h(1).mx(8).my(5).bg(t.border))
         .child(label(resume.length ? "Reconnect on this machine" : "No persistent sessions yet"))
         .children(resume.map((row, i) => this.resumeRow("attach" + i, row)))
         .when(resume.some(row => row.hint === "Attached"),
-          el => el.child(label("Opening an attached session shares its terminal."))));
+          el => el.child(label("Opening an attached session shares its terminal.")))
+        .child(div().h(1).mx(8).my(5).bg(t.border))
+        .child(label("Start a new session"))
+        .children(rows("start", start))
+        .when(!this.agentsReady, el => el.child(label("Checking installed agents…")))
+        .when(this.failed, el => el.child(label("Agent lookup failed. You can still reconnect."))));
   }
 
   launch(agent, space) {
     if (agent.unavailable || !Array.isArray(agent.run) || !agent.run.length) return;
     const all = spaces();
-    const active = all.find(s => s.active);
-    if (!this.spaceId || space?.id !== this.spaceId || active?.id !== this.spaceId ||
-        (active?.machine ?? null) !== this.machine) return;
+    if (space?.id !== this.spaceId || !this.sameSpace()) return;
     if (agent.signIn) {
       let login;
       try {

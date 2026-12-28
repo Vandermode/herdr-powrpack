@@ -393,6 +393,15 @@ outside Herdr and run `tmux new -d -s anchor`. Run
 login scope and checks that tmux will stay up without clients. It never
 changes global tmux options or systemd policy.
 
+For a Bash login that sources `~/.bashrc`, you can run
+`python3 -I scripts/fast-resume.py install` on the Linux host. This opt-in
+step backs up the file under `~/.local/state/herdr-powrpack/` and adds a
+guard at the top. A Herdr attach or share skips the remaining Bash rc
+setup, including Conda and NVM. The original helper still checks the target.
+New terminals, fresh agents and ordinary SSH logins load their usual profile.
+Run `python3 -I scripts/fast-resume.py remove` to remove the guard while
+preserving later edits. Other shells can use the menu without this step.
+
 - On a persistent **Terminal** or agent tab, use **×**, right-click **Close** or the
   standard tab-close shortcut (**Ctrl+Shift+W**, **Cmd+W** on macOS).
   When **End session** appears, press **Enter** or click it. **Esc** cancels.
@@ -402,21 +411,29 @@ changes global tmux options or systemd policy.
   Separate Claude background jobs may continue. **Keep running** closes the
   tab but leaves the process running, including any conversation lock it owns.
   **Cancel** leaves both open. Standard launches retain normal tab closing.
-- Ending requires one verified client, one window and one unshared pane.
+- Ending from an open tab requires one verified client, one window and one unshared pane.
   The remote helper checks the terminal, client and pane again before
   closing. For shells opened with **+ → 0** it also checks the original
   launcher and foreground job. If that job changes, reopen the dialog.
   Shared, split or unverified sessions have no End action.
   Network loss, app restarts and detaching with **Ctrl+B**, then **D** still
   preserve tmux. You can also end a shell at its prompt with `exit`.
-- The **+** menu lists detached tasks with available thread titles. Select a row or
-  press **R** for the most recently active one. The helper checks again
+- The **+** menu shows **Resume on this machine** as soon as tmux responds.
+  Program and account discovery run in the background. Select a row or
+  press **R** for the most recently active detached task. The helper checks again
   for another client before attaching. **T** opens the complete list.
   Clicking **Attached** there explicitly shares the existing terminal.
   Reconnect to the original process to keep working. Starting a second CLI
   on the same saved thread can leave Codex read-only or split Claude's work.
   If Codex already shows a read-only copy, end the original first and use
   **R** on the read-only screen to retry.
+- In **Resume on this machine** or **Persistent sessions**, use **×** beside a
+  detached task, then press **Enter** or click **End session**. **Esc** cancels.
+  The menu stays open after a confirmed exit. This can interrupt running
+  commands. Separate background jobs may continue. The helper rechecks the
+  original launcher, pane, foreground job and absence of attached clients.
+  Attached, linked, split and unverified sessions have no **×** here.
+  Update both the desktop menu and the remote helper to enable this action.
 - **T → M** starts or reconnects the optional pressure monitor. Stop it with
   **Ctrl+C**. Every two seconds it samples PSI, memory, disks and the top
   20 processes by RSS for this user. It keeps a minute of history in memory.

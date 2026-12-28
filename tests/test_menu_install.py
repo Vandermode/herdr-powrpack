@@ -38,6 +38,7 @@ class MenuInstallTest(unittest.TestCase):
                                                 '.child(this.row("terminal", icon))\n'
                                                 'this.agents.filter(a => a.installed)\n'
                                                 '.child("Start an agent")\n'
+                                                '.children(choices.map(makeRow))\n'
                                                 '.when(this.failed || this.agents.length === 0, "Checking installed agents…")\n'
                                                 '.child(this.row("space", icon))')
 
@@ -67,6 +68,7 @@ class MenuInstallTest(unittest.TestCase):
         for hook in ("this.openPersistent()", "this.remoteKey(e.key, cx)", "this.agentChoices()",
                      "this.reconnectRows()", "this.useTmux ? this.tmuxTerminal()", "this.modeRow()"):
             self.assertIn(hook, generated)
+        self.assertLess(generated.index("this.reconnectRows()"), generated.index(".children(choices.map("))
 
     def test_concurrent_layout_edit_is_preserved(self):
         def editing(*args):
