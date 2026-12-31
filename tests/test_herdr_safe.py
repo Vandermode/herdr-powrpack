@@ -440,6 +440,39 @@ class SafeTest(unittest.TestCase):
                     self.safe.tmux("set-option", "-t", "$39", "mouse", "on")])
                 self.assertEqual(self.safe.SESSION.fullmatch(attach.call_args.args[0])[2], "gemini")
 
+    def test_private_antigravity_wheel_preserves_existing_bindings_and_mouse_apps(self):
+        stock = rb'''bind-key -T root WheelUpPane if-shell -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" "send -M" "copy-mode -e"
+bind-key -T copy-mode WheelUpPane select-pane \; send-keys -X -N 5 scroll-up
+bind-key -T copy-mode WheelDownPane select-pane \; send-keys -X -N 5 scroll-down
+bind-key -T copy-mode-vi WheelUpPane select-pane \; send-keys -X -N 5 scroll-up
+bind-key -T copy-mode-vi WheelDownPane select-pane \; send-keys -X -N 5 scroll-down
+'''
+        with patch.dict(os.environ, TMUX_TMPDIR="/tmp"), \
+                patch.object(subprocess, "check_output", return_value=stock) as query, \
+                patch.object(subprocess, "run") as run:
+            self.safe.configure_antigravity_wheel()
+            query.assert_not_called()
+            os.environ["TMUX_TMPDIR"] = str(Path.home() / ".local/state/herdr-powrpack/private-tmux")
+            query.return_value = stock.replace(b"-N 5", b"-N 7", 1)
+            self.safe.configure_antigravity_wheel()
+            run.assert_not_called()
+            query.return_value = stock
+            self.safe.configure_antigravity_wheel()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], self.safe.tmux("source-file", "-"))
+            rules = run.call_args.kwargs["input"].decode().splitlines()
+            self.assertEqual(len(rules), 5)
+            self.assertIn("#{mouse_any_flag}}' { send -M }", rules[0])
+            self.assertIn("'#{history_size}' { copy-mode -e ; send-keys -X -N 1 scroll-up }", rules[0])
+            for rule in rules:
+                self.assertIn("herdr-*--gemini--", rule)
+                self.assertIn("#{==:#{pane_current_command},agy}", rule)
+                self.assertIn("#{==:#{window_panes},1}", rule)
+            for rule in rules[1:]:
+                direction = "up" if "WheelUpPane" in rule else "down"
+                self.assertIn("send-keys -X -N 1 scroll-" + direction, rule)
+                self.assertIn("select-pane ; send-keys -X -N 5 scroll-" + direction, rule)
+
     def test_mouse_failure_still_attaches_antigravity_and_resume_preserves_options(self):
         with patch.object(subprocess, "check_output", return_value="$39\n"), \
                 patch.object(subprocess, "run", side_effect=[None, None, subprocess.TimeoutExpired("tmux", 3)]), \

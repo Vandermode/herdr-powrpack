@@ -583,6 +583,44 @@ def display_options():
     return flags
 
 
+def configure_antigravity_wheel():
+    """Match Herdr's one scroll report per line on its dedicated Linux server."""
+    # tmux shares key tables across the server. Never touch the user's default
+    # server, or replace even one custom binding in the private one.
+    if os.environ.get("TMUX_TMPDIR") != str(Path.home() / ".local/state/herdr-powrpack/private-tmux"):
+        return
+    forward = "#{||:#{pane_in_mode},#{mouse_any_flag}}"
+    agent = ("#{&&:#{m:herdr-*--gemini--????????????,#{session_name}},"
+             "#{&&:#{==:#{window_panes},1},#{==:#{pane_current_command},agy}}}")
+    root = f'if-shell -F "{forward}" "send -M" "copy-mode -e"'
+    stock = [f"bind-key -T root WheelUpPane {root}"]
+    query = ["list-keys", "-T", "root", "WheelUpPane"]
+    # Consume the first tick too. Entering copy mode alone doesn't move,
+    # and entering it with no history would leave the live screen frozen.
+    bindings = [
+        f"bind-key -T root WheelUpPane if-shell -F '{forward}' {{ send -M }} "
+        f"{{ if-shell -F '{agent}' {{ if-shell -F '#{{history_size}}' "
+        "{ copy-mode -e ; send-keys -X -N 1 scroll-up } } { copy-mode -e } }"
+    ]
+    for table in ("copy-mode", "copy-mode-vi"):
+        for direction in ("Up", "Down"):
+            key = f"Wheel{direction}Pane"
+            query.extend([";", "list-keys", "-T", table, key])
+            bind = f"bind-key -T {table} {key}"
+            action = "scroll-" + direction.lower()
+            stock.append(f"{bind} select-pane \\; send-keys -X -N 5 {action}")
+            bindings.append(f"{bind} if-shell -F '{agent}' {{ send-keys -X -N 1 {action} }} "
+                            f"{{ select-pane ; send-keys -X -N 5 {action} }}")
+    try:
+        current = subprocess.check_output(tmux(*query), stderr=subprocess.DEVNULL, timeout=3)
+        if current.splitlines() == [line.encode() for line in stock]:
+            # Fixed tmux commands only. No shell, client or subprocess per tick.
+            subprocess.run(tmux("source-file", "-"), input=("\n".join(bindings) + "\n").encode(),
+                           check=True, capture_output=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        print("Could not tune Antigravity scrolling. Keeping standard wheel handling.", file=sys.stderr)
+
+
 def start(kind, account, history=None):
     command(kind, account, history)
     cwd = Path.cwd()
@@ -608,9 +646,10 @@ def start(kind, account, history=None):
     subprocess.run(tmux("set-option", "-t", sid, "status", "off"), check=True, timeout=5)
     if kind == "gemini":
         # Antigravity writes to the normal screen without requesting mouse
-        # events. Let tmux scroll this session's history with its own bindings.
+        # events. Keep its scrollback in tmux across detach and recovery.
         try:
             subprocess.run(tmux("set-option", "-t", sid, "mouse", "on"), check=True, timeout=3)
+            configure_antigravity_wheel()
         except (OSError, subprocess.SubprocessError):
             print("Could not enable Antigravity mouse scrolling.", file=sys.stderr)
     attach(name)
@@ -704,6 +743,7 @@ def main():
     select_server()
     if args.action == "start-private":
         start_private()
+        configure_antigravity_wheel()
         print("Private tmux ready. Reopen + in Herdr.")
         return
     if args.action in ("restore-tab", "forget-tab"):

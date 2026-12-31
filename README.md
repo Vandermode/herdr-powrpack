@@ -406,7 +406,9 @@ mkdir -p -m 700 "$HOME/.local/state/herdr-powrpack/private-tmux"
 The directory selects a private socket for both the launcher and status relay.
 The private server starts with an empty tmux configuration and one sleeping
 anchor. After a reboot, repeat only `~/.local/bin/herdr-safe start-private`
-over SSH and reopen **+**. It leaves a running server alone. To switch back,
+over SSH and reopen **+**. On an existing private server the command keeps
+sessions running and applies the Antigravity wheel adjustment described below
+when the relevant keys still have their default bindings. To switch back,
 finish all private sessions first, then move the private directory aside
 after that server has exited.
 
@@ -498,11 +500,20 @@ pass through a truecolor capability advertised by the launching terminal.
 These choices leave global tmux settings alone. Reattaching keeps the
 environment of the original CLI process.
 
-In new persistent **Gemini (Antigravity)** sessions, scroll up to read
-tmux history and scroll back to the bottom to resume live output. With
-the default tmux bindings, **q** also exits copy mode. Hold **Shift**
-while dragging to select text in Herdr. This setting applies only to
-the new session. Reconnecting preserves its mouse settings.
+In persistent **Gemini (Antigravity)** sessions, scroll up to read tmux
+history. Scroll to the bottom or press **q** to resume live output.
+Hold **Shift** while dragging to select text in Herdr.
+
+On the dedicated Herdr tmux server, the first upward wheel report
+moves one line. Subsequent reports scroll one line in either direction,
+including trackpad gestures. This applies to single-pane Antigravity
+sessions with the standard tmux wheel bindings. Programs that handle
+their own mouse events still receive them directly. The helper leaves
+custom bindings and the default tmux server alone.
+
+New Antigravity launches set this up automatically. To apply it to open
+tabs after updating the Linux helper, run `~/.local/bin/herdr-safe start-private`
+from an independent SSH login. This keeps the current sessions connected.
 
 New persistent Codex sessions enable mouse reporting in their own tmux
 session. The wheel scrolls Codex history. Hold **Shift** and drag for a
