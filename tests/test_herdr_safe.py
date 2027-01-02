@@ -281,7 +281,7 @@ class SafeTest(unittest.TestCase):
         s = self.safe
         uid = "12345678-1234-1234-1234-123456789abc"
         for kind, alias, expected in [
-            ("codex", "secondary", ["run", "codex", "secondary", "--", "--no-daemon", "resume", uid]),
+            ("codex", "secondary", ["run", "codex", "secondary", "--", "resume", uid]),
             ("claude", None, ["run-default", "claude", "--", "--resume", uid]),
             ("gemini", None, ["run-default", "gemini", "--", "--conversation", uid]),
         ]:
@@ -481,7 +481,7 @@ class SafeTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 safe.inside(os.getcwdb().hex(), "codex", "secondary")
             check.assert_called_once_with("self")
-            self.assertEqual(execute.call_args.args[1][1:], ["run", "codex", "secondary", "--", "--no-daemon"])
+            self.assertEqual(execute.call_args.args[1][1:], ["run", "codex", "secondary"])
             for key in ["HC_TERMINAL_ID", "HC_SOCKET", "CODEX_HOME"]:
                 self.assertNotIn(key, os.environ)
 

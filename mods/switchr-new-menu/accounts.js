@@ -21,7 +21,7 @@ export function codexAccounts(agents, accounts, launcher) {
       name: title + " (sign in)", tabName: "Log in: Codex " + name, signIn: true,
       run: launcher(["login", "codex", name]) };
     return { ...native, installed: true, key: "switchr-codex-" + name, name: title, tabName: title,
-      run: launcher(["run", "codex", name, "--", "--no-daemon"]) };
+      run: launcher(["run", "codex", name]) };
   });
 }
 

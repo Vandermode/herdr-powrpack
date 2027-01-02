@@ -163,6 +163,73 @@ class AccountTests(unittest.TestCase):
             entry.pop("pending", None)
         switchr.save_registry(reg)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux Codex app servers")
+    def test_shared_launch_keeps_both_accounts_on_their_own_live_servers(self):
+        import contextlib
+        import socket
+
+        with sandbox() as d, contextlib.ExitStack() as stack:
+            main = d / "home/.codex"
+            client = main / "packages/app-server-daemon/releases/test/bin/codex"
+            client.parent.mkdir(mode=0o700, parents=True)
+            client.touch(mode=0o700)
+            (main / "packages/app-server-daemon/current").symlink_to("releases/test")
+            settings = d / "home/.config/herdr-switchr/codex-launch.json"
+            settings.parent.mkdir(parents=True, mode=0o700)
+            settings.write_text('{"version":1,"mode":"shared"}')
+            settings.chmod(0o600)
+            self.confirmed("codex", "secondary")
+            other = Path(switchr.account("codex", "secondary")["home"])
+            for i, root in enumerate([main, other]):
+                (root / "auth.json").write_text('{"auth_mode":"chatgpt"}')
+                (root / "auth.json").chmod(0o600)
+                ctl = root / "app-server-control"
+                ctl.mkdir(mode=0o700)
+                sock = stack.enter_context(socket.socket(socket.AF_UNIX))
+                addr = d / f"s{i}"
+                sock.bind(str(addr))
+                addr.chmod(0o600)
+                sock.listen()
+                (ctl / "app-server-control.sock").symlink_to(addr)
+            switchr.sync_programs()
+            table = json.loads((d / "herdr/programs.json").read_bytes())["programs"]
+            self.assertEqual(table["codex"]["run"], switchr.CODEX_DEFAULT_RUN)
+            self.assertEqual(table["switchr-codex-secondary"]["run"][-3:], ["run", "codex", "secondary"])
+            with patch.dict(os.environ, SWITCHR_REMOTE="1", CODEX_HOME="/wrong", OPENAI_API_KEY="untrusted"), \
+                    patch.object(switchr.subprocess, "run") as start:
+                uid = "12345678-1234-1234-1234-123456789abc"
+                for account, root in [("main", main), ("secondary", other)]:
+                    for extra in ([], ["resume", uid]):
+                        argv, env, label = switchr.prepare_agent("codex", account, extra)
+                        self.assertEqual(argv, [str(client), "--remote", "unix://", *extra])
+                        self.assertEqual(env["CODEX_HOME"], str(root))
+                        self.assertNotIn("OPENAI_API_KEY", env)
+                        self.assertEqual(label, account)
+                start.assert_not_called()
+                direct, _, _ = switchr.prepare_agent("codex", "main", ["--no-daemon"])
+                self.assertIn("--no-daemon", direct)
+                with self.assertRaises(switchr.SwitchrError):
+                    switchr.prepare_agent("codex", "main", ["--remote", "unix:///wrong"])
+                with patch.object(switchr, "validate_profile", return_value=({}, ("service", 999))):
+                    with self.assertRaises(switchr.SwitchrError):
+                        switchr.prepare_agent("codex", "secondary", [])
+                # A stale socket must not cause the launcher to fall back to
+                # a standalone writer or silently switch to the other profile.
+                sock.close()
+                with self.assertRaisesRegex(switchr.SwitchrError, "private socket"):
+                    switchr.prepare_agent("codex", "secondary", [])
+                self.assertEqual(start.call_args.args[0], [str(client), "app-server", "daemon", "start"])
+                self.assertEqual(start.call_args.kwargs["env"]["CODEX_HOME"], str(other))
+                endpoint = other / "app-server-control/app-server-control.sock"
+                endpoint.unlink()
+                endpoint.symlink_to(d / "s0")
+                with self.assertRaisesRegex(switchr.SwitchrError, "same server"):
+                    switchr.prepare_agent("codex", "secondary", [])
+                start.assert_called_once()
+            settings.chmod(0o644)
+            with self.assertRaises(switchr.SwitchrError):
+                switchr.shared_codex_enabled()
+
     def test_default_takes_over_the_plain_menu_entry(self):
         script = str(Path(switchr.__file__).resolve())
         with sandbox():
@@ -174,7 +241,7 @@ class AccountTests(unittest.TestCase):
             switchr.set_default("codex", "spare")
             programs = json.loads(path.read_text())["programs"]
             self.assertEqual(programs["claude"], {"tile": "#000", "run": [script, "run", "claude", "work"]})
-            self.assertEqual(programs["codex"]["run"], [script, "run", "codex", "spare", "--", "--no-daemon"])
+            self.assertEqual(programs["codex"]["run"], [script, "run", "codex", "spare"])
             self.assertIn("switchr-claude-main", programs)
             self.assertNotIn("switchr-claude-work", programs)
             self.assertEqual([r["name"] for r in switchr.list_accounts(with_usage=False) if r["default"]],

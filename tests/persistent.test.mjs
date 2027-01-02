@@ -24,7 +24,7 @@ test("protected launches preserve the normal account digits and never run a logi
   assert.deepEqual(choices[3].run, helper("new", "claude"));
   assert.deepEqual(choices[4].run, helper("new", "gemini"));
   assert.deepEqual(choices[5].run, helper("new", "grok"));
-  assert.deepEqual(normal[1].run, launcher(["run", "codex", "secondary", "--", "--no-daemon"]));
+  assert.deepEqual(normal[1].run, launcher(["run", "codex", "secondary"]));
 });
 
 test("local and explicitly standard launches stay direct, an unchecked remote cannot start a normal task", () => {

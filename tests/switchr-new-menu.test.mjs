@@ -15,8 +15,8 @@ test("the machine's registered accounts have stable digits and explicit launch a
   for (const agents of [programs, [...programs].reverse()]) {
     const rows = agentMenu(agents, codexAccounts(agents, accounts, remote), remote);
     assert.deepEqual(rows.map(a => a.name), ["Codex · main", "Codex · secondary", "claude", "Gemini (Antigravity)"]);
-    assert.deepEqual(rows[0].run, remote(["run", "codex", "main", "--", "--no-daemon"]));
-    assert.deepEqual(rows[1].run, remote(["run", "codex", "secondary", "--", "--no-daemon"]));
+    assert.deepEqual(rows[0].run, remote(["run", "codex", "main"]));
+    assert.deepEqual(rows[1].run, remote(["run", "codex", "secondary"]));
     assert.deepEqual(rows[3].run, remote(["run-default", "gemini"]));
     assert.equal(rows[1].name, rows[1].tabName);
   }

@@ -436,7 +436,7 @@ def command(kind, account=None, history=None, shared=False):
     if kind == "codex":
         if not account or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", account):
             raise ValueError("Select a registered Codex account.")
-        return [switchr, "run", "codex", account, "--", "--no-daemon", *extra]
+        return [switchr, "run", "codex", account, *(["--", *extra] if extra else [])]
     if kind in ("claude", "gemini"):
         if account is not None:
             if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", account):

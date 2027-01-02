@@ -74,6 +74,7 @@ OWN = {
         "ipc",  # sockets between running processes
         "node_repl",  # per-process helper state
         "models_cache.json",  # model list depends on the plan of the account
+        "slash_command_usage.json",  # independent interactive clients rewrite this file
     },
 }
 
@@ -539,16 +540,14 @@ def _programs_path():
 
 
 OWNED_KEY = re.compile(r"^switchr-(?:%s)-" % "|".join(KINDS))
-# Herdr's own launch of each agent, from its built-in program table (read
-# from herdr-app 2026-11-17: claude runs ["claude"], codex ["codex",
-# "--no-daemon"]). The default account takes over that entry's `run`, so the
-# plain "Claude Code" / "Codex" in the new-agent menu starts on it.
-BUILT_IN_ARGS = {"claude": [], "codex": ["--no-daemon"], "gemini": []}
+# Both WSL and SSH resolve this on the selected machine. The machine's
+# Switchr settings decide whether a new thread uses a shared app server.
+CODEX_DEFAULT_RUN = ["sh", "-c", 'exec "$HOME/.local/bin/herdr-switchr" "$@"',
+                     "herdr-switchr", "run-default", "codex"]
 
 
 def _menu_run(script, kind, name):
-    extra = BUILT_IN_ARGS[kind]
-    return [script, "run", kind, name, *(["--", *extra] if extra else [])]
+    return [script, "run", kind, name]
 
 
 def sync_programs():
@@ -596,7 +595,12 @@ def sync_programs():
                     table[f"switchr-{kind}-{name}"] = {
                         "name": f"{kind.capitalize()} \u00b7 {name}", "run": _menu_run(script, kind, name)}
         own = table.get(kind) if isinstance(table.get(kind), dict) else None
-        ours = bool(own and isinstance(own.get("run"), list) and own["run"][:1] == [script])
+        ours = bool(own and isinstance(own.get("run"), list) and
+                    (own["run"][:1] == [script] or kind == "codex" and own["run"] == CODEX_DEFAULT_RUN))
+        if (kind == "codex" and (not own or "run" not in own or ours)
+                and sys.platform.startswith("linux") and shared_codex_enabled()):
+            table[kind] = {**(own or {}), "run": CODEX_DEFAULT_RUN}
+            continue
         if own and "run" in own and not ours:
             if default != reg["main"].get(kind, "main"):
                 raise SwitchrError(f"{path} already sets how {kind} starts; Switchr left it alone")
@@ -1050,8 +1054,127 @@ def codex_proxy_environment(env, endpoints):
         env["no_proxy"] = env["NO_PROXY"] = bypass
 
 
+def shared_codex_enabled():
+    """Opt in on the machine running Switchr, never through project settings."""
+    path = main_home("codex").parent / ".config/herdr-switchr/codex-launch.json"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    with os.fdopen(fd, "rb") as f:
+        owner, info = path.parent.lstat(), os.fstat(f.fileno())
+        if (not stat.S_ISDIR(owner.st_mode) or not stat.S_ISREG(info.st_mode)
+                or any(s.st_uid != os.getuid() or s.st_mode & 0o077 for s in (owner, info))
+                or info.st_size > 1024):
+            raise SwitchrError("Use a private Switchr directory and Codex launch setting.")
+        try:
+            settings = json.loads(f.read(1025))
+        except (ValueError, RecursionError):
+            settings = None
+    if settings not in ({"version": 1, "mode": "shared"}, {"version": 1, "mode": "standalone"}):
+        raise SwitchrError("Invalid Codex launch setting. Check ~/.config/herdr-switchr/codex-launch.json.")
+    return settings["mode"] == "shared"
+
+
+def managed_codex():
+    package = main_home("codex") / "packages/app-server-daemon"
+    cli = (package / "current/bin/codex").resolve(strict=True)
+    info = cli.stat()
+    if (not cli.is_relative_to(package / "releases") or not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid() or info.st_mode & 0o022 or not os.access(cli, os.X_OK)):
+        raise SwitchrError("Check the installed Codex app-server package and its permissions.")
+    return cli
+
+
+def verify_control_home(root):
+    # Switchr shares history, never the live server, its socket or credentials.
+    for path in (root, root / "app-server-control", root / "app-server-daemon"):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            if path == root:
+                raise
+            continue
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & (0o022 if path == root else 0o077)):
+            raise SwitchrError("Codex needs a separate, private control directory for each account.")
+    sock = root / "app-server-control/app-server-control.sock"
+    if sock.exists():
+        for path in (sock, sock.resolve().parent):
+            info = path.stat()
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise SwitchrError("Unexpected Codex control socket permissions.")
+        if not sock.is_socket():
+            raise SwitchrError("Expected a Codex control socket.")
+        for other in (main_home("codex"), *(data_dir() / "codex").glob("*")):
+            if other == root or not other.is_dir() or other.is_symlink():
+                continue
+            other_sock = other / "app-server-control/app-server-control.sock"
+            if other_sock.exists() and sock.samefile(other_sock):
+                raise SwitchrError("Two Codex accounts point to the same server. Check CODEX_HOME.")
+    return sock
+
+
+def codex_listener(sock):
+    if not sock.is_socket():
+        return False
+    # A dead listener may leave the socket file behind after a crash.
+    target = str(sock.resolve())
+    with Path("/proc/net/unix").open(errors="replace") as table:
+        for line in table:
+            fields = line.split(maxsplit=7)
+            if (len(fields) == 8 and fields[3:6] == ["00010000", "0001", "01"]
+                    and fields[7].rstrip("\n") == target):
+                return True
+    return False
+
+
+def shared_codex_launch(entry, env, args, verified):
+    # The daemon owns account credentials and provider settings. A per-process
+    # relay cannot be transferred to a service with a different lifetime.
+    if entry.get("pending") or verified != (CODEX_ENDPOINTS, None):
+        raise SwitchrError("Shared Codex requires a signed-in first-party profile without a custom relay.")
+    root = Path(entry.get("home") or main_home("codex"))
+    if entry.get("home") and root != _guard_home("codex", root):
+        raise SwitchrError("Unexpected Codex account home.")
+    try:
+        auth = (root / "auth.json").lstat()
+    except FileNotFoundError:
+        raise SwitchrError("Sign in to this Codex account before opening a shared thread.") from None
+    if not stat.S_ISREG(auth.st_mode) or auth.st_uid != os.getuid() or auth.st_mode & 0o077:
+        raise SwitchrError("Sign in to the selected Codex profile with a private auth file.")
+    cli = str(managed_codex())
+    sock = verify_control_home(root)
+    # Start from the account's home, outside workspace configuration. The
+    # managed start is idempotent. Never restart, pair or enable Remote here.
+    service_env = {k: env[k] for k in ("HOME", "PATH", "LANG", "LC_CTYPE", "USER", "LOGNAME",
+                                      "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if k in env}
+    service_env.update(HOME=str(Path.home()), CODEX_HOME=str(root))
+    if not codex_listener(sock):
+        try:
+            subprocess.run([cli, "app-server", "daemon", "start"], cwd=Path.home(), env=service_env,
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True)
+        except (OSError, subprocess.SubprocessError):
+            raise SwitchrError("Could not start this account's Codex app server. Check its installation.") from None
+        if not codex_listener(verify_control_home(root)):
+            raise SwitchrError("The selected Codex server did not open its private socket.")
+    client_env = {k: v for k, v in env.items() if not k.startswith(("CODEX_", "OPENAI_"))}
+    client_env.update(service_env)
+    paper = client_env.pop("HERDR_CODEX_PAPER", None) == "1"
+    display = (["-c", 'tui.theme="herdr-paper-v1"'] if paper and
+               (root / "themes/herdr-paper-v1.tmTheme").is_file() else [])
+    return [cli, "--remote", "unix://", *display, *args], client_env, entry["name"]
+
+
 def prepare_agent(kind, name, args, *, shareable=False, moving=False):
-    if not shareable and kind == "codex" and os.environ.get("SWITCHR_REMOTE") == "1" and "--no-daemon" not in args:
+    # Only Switchr's standard interactive launches and explicit saved UUIDs
+    # select this route. Custom CLI flags, including --remote, are never forwarded.
+    standard = kind == "codex" and not shareable and not moving and (
+        not args or len(args) == 2 and args[0] == "resume" and
+        re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", args[1]))
+    shared_server = standard and sys.platform.startswith("linux") and shared_codex_enabled()
+    if not shared_server and not shareable and kind == "codex" and "--no-daemon" not in args and (
+            standard or os.environ.get("SWITCHR_REMOTE") == "1"):
         args = ["--no-daemon", *args]
     _, argv = launch_argv(kind, name, args)
     entry = account(kind, name)
@@ -1067,6 +1190,8 @@ def prepare_agent(kind, name, args, *, shareable=False, moving=False):
             raise SystemExit(f"switchr: {error}")
     env = account_environment(kind, entry)
     verified = validate_profile(kind, entry.get("home"), Path.cwd(), args, check_listener=True)
+    if shared_server:
+        return shared_codex_launch(entry, env, args, verified)
     if kind == "codex":
         endpoints, proxy = verified
         codex_proxy_environment(env, endpoints)

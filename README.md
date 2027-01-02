@@ -590,6 +590,42 @@ To use another account, right-click a reporting agent and select the account.
 Switchr opens a separate persistent tab in the same project and leaves the
 original conversation running. It never types a quit command into tmux.
 
+#### Use the account's Codex app server by default
+
+Switchr can start new Codex threads on the selected account's managed
+Linux or WSL app server. Both the numbered **+** launches and **Start**
+use that account's private control socket. The tmux option still controls
+the lifetime of the terminal. The app server owns the thread. Reopening
+an existing tmux session leaves its original process alone.
+
+Update the desktop Switchr menu, the machine's Switchr launcher and
+`herdr-safe` together. On each Linux machine or WSL distribution, install
+the managed Codex app server and sign in with ChatGPT for each account.
+Create `~/.config/herdr-switchr/codex-launch.json` with mode `0600` in
+a private directory with mode `0700` and the following contents.
+
+```json
+{"version": 1, "mode": "shared"}
+```
+
+When using the WSL desktop integration, refresh the managed program
+entries with Switchr's **Make default** action if they predate this update.
+The new-menu mod resolves each account independently of those entries.
+The launcher uses the installed managed CLI and `--remote unix://`. It
+starts a missing service on demand. A missing login, a custom provider
+relay or a conflicting socket stops the launch. It never substitutes
+another account. An explicit `--no-daemon` remains a standalone launch.
+To restore standalone defaults set the mode to `standalone`.
+
+**Connect your devices once per host and account.** In the new Codex
+terminal open `/rc`, enable Remote if needed, then select **Add device**.
+Use the pairing code only in the official device setup flow. Repeat for
+each controller. Sign in with the matching ChatGPT account and workspace.
+A desktop SSH connection to the default home reaches that home's live
+threads. Select the other account's connected host to control its threads.
+Account labels are local to each machine. The launcher does not enable
+Remote, pair devices or change an existing thread's owner.
+
 #### Share one Codex thread with desktop and Remote
 
 The optional **Codex · shared** shortcut connects a Herdr terminal to the
@@ -625,7 +661,7 @@ the menu. **Keep running** retains the lock. When **Ready** or **Join**
 appears, press **Enter** in the preview to connect. The helper rechecks
 the target and writer before launch. It never stops a client, removes a
 lock, pairs a device or switches accounts. Removing the pin hides this
-shortcut. The usual numbered agent shortcuts keep their own launch paths.
+shortcut. Numbered shortcuts follow the machine’s default launch mode.
 
 This integration uses the Linux Codex `state_5.sqlite` index and the managed
 app-server layout. A missing server or incompatible index disables the
