@@ -339,6 +339,12 @@ class SafeTest(unittest.TestCase):
             self.assertEqual(s.shared_entry()["state"], "ready")
             launch = [str(cli), "--remote", "unix://", "resume", uid]
             self.assertEqual(s.command("codex", "main", uid, True), launch)
+            picker = pin.with_name("codex-resume.json")
+            picker.touch(mode=0o600)
+            self.assertEqual(s.command("codex", "main", uid, True),
+                             [str(s.BIN / "herdr-switchr"), "run", "--shared-main",
+                              "codex", "main", "--", "resume", uid])
+            picker.unlink()
             with lock.open() as fd:
                 fcntl.flock(fd, fcntl.LOCK_EX)
                 self.assertEqual(s.shared_entry()["state"], "joined")

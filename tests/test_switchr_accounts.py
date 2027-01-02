@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import subprocess
@@ -206,6 +207,43 @@ class AccountTests(unittest.TestCase):
                         self.assertNotIn("OPENAI_API_KEY", env)
                         self.assertEqual(label, account)
                 start.assert_not_called()
+                # A locally pinned picker can replace only the interactive
+                # client. The service and both private sockets stay official.
+                enhanced = d / "home/.local/share/codex-shared-resume"
+                enhanced.mkdir(mode=0o700, parents=True)
+                (enhanced / "1.2.3").mkdir(mode=0o700)
+                folder = enhanced / "1.2.3/bin"
+                folder.mkdir(mode=0o700)
+                tui = folder / "codex"
+                tui.write_bytes(b"fixture")
+                tui.chmod(0o700)
+                profiles = folder / "resume-profiles.json"
+                profiles.touch(mode=0o600)
+                pin = settings.with_name("codex-resume.json")
+                pin.write_text(json.dumps(dict(version=1, release="1.2.3",
+                                               sha256=hashlib.sha256(tui.read_bytes()).hexdigest())))
+                pin.chmod(0o600)
+                versioned = client.parents[2] / "1.2.3-test/bin/codex"
+                with patch.object(switchr, "managed_codex", return_value=versioned):
+                    for who in ("main", "secondary"):
+                        argv, _, _ = switchr.prepare_agent("codex", who, [])
+                        self.assertEqual(argv, [str(tui), "--remote", "unix://"])
+                    settings.write_text('{"version":1,"mode":"standalone"}')
+                    args = ["resume", uid]
+                    argv, _, _ = switchr.prepare_agent("codex", "main", args, shared_main=True)
+                    self.assertEqual(argv, [str(tui), "--remote", "unix://", *args])
+                    with self.assertRaises(switchr.SwitchrError):
+                        switchr.prepare_agent("codex", "secondary", args, shared_main=True)
+                    settings.write_text('{"version":1,"mode":"shared"}')
+                    self.assertEqual(switchr.codex_resume_client(versioned, other.parent / "third"), versioned)
+                    with patch.object(sys, "stderr"):
+                        self.assertEqual(switchr.codex_resume_client(client, main), client)
+                        profiles.chmod(0o644)
+                        self.assertEqual(switchr.codex_resume_client(versioned, main), versioned)
+                        profiles.chmod(0o600)
+                        tui.write_bytes(b"modified")
+                        self.assertEqual(switchr.codex_resume_client(versioned, main), versioned)
+                pin.unlink()
                 direct, _, _ = switchr.prepare_agent("codex", "main", ["--no-daemon"])
                 self.assertIn("--no-daemon", direct)
                 with self.assertRaises(switchr.SwitchrError):

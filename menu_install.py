@@ -9,6 +9,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 MENU = "switchr-new-menu"
+RESUME = "switchr-resume"
+RESUME_KEY = "alt-shift-a"
 STRIPS = ("sheet-tabs", "tabs", "journey-tabs")
 KEY = "ctrl-shift-a"
 CLOSE_KEY = "cmd-w" if sys.platform == "darwin" else "ctrl-shift-w"
@@ -89,6 +91,21 @@ def bind_tab_close(keys, layout):
         section[CLOSE_KEY] = "switchr-sheet-tabs.close-tab"
 
 
+def bind_resume(keys, layout):
+    section = keys.setdefault("layout:" + layout, {})
+    if RESUME_KEY not in section and RESUME_KEY not in keys.get("global", {}):
+        section[RESUME_KEY] = "mod.open:" + RESUME
+
+
+def stage_resume(stage, local_switchr):
+    dest = stage / RESUME
+    shutil.copytree(ROOT / "mods" / RESUME, dest)
+    shutil.copy2(ROOT / "mods/powr/switchr-machine.js", dest)
+    script = dest / "main.js"
+    script.write_text(replace_once(script.read_text(encoding="utf-8"), 'const LOCAL_SWITCHR = "herdr-switchr";',
+                                   "const LOCAL_SWITCHR = " + json.dumps(str(local_switchr)) + ";"), encoding="utf-8")
+
+
 def connect(home, layout, herdr_app, local_switchr):
     layout_path = home / "layouts" / (layout + ".json")
     original_layout = layout_path.read_bytes()
@@ -112,6 +129,7 @@ def connect(home, layout, herdr_app, local_switchr):
     mods = home / "mods"
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
+        stage_resume(stage, local_switchr)
         menu = stage / MENU
         addon = ROOT / "mods" / MENU
         shutil.copytree(addon, menu)
@@ -182,6 +200,7 @@ def connect(home, layout, herdr_app, local_switchr):
     effective = {**keys.get("global", {}), **section}
     if KEY not in effective or effective[KEY] == "mod.open:new-menu":
         section[KEY] = "mod.open:" + MENU
+    bind_resume(keys, layout)
     if "sheet-tabs" in strips:
         bind_tab_close(keys, layout)
     for name in strips:

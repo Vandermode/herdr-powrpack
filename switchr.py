@@ -14,6 +14,7 @@ import base64
 import concurrent.futures
 import contextlib
 import fcntl
+import hashlib
 import http.client
 import re
 import shlex
@@ -1054,23 +1055,33 @@ def codex_proxy_environment(env, endpoints):
         env["no_proxy"] = env["NO_PROXY"] = bypass
 
 
-def shared_codex_enabled():
-    """Opt in on the machine running Switchr, never through project settings."""
-    path = main_home("codex").parent / ".config/herdr-switchr/codex-launch.json"
+def _codex_setting(filename):
+    """Read a private machine-local setting outside the project directory."""
+    path = main_home("codex").parent / ".config/herdr-switchr" / filename
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return False
+        return None
     with os.fdopen(fd, "rb") as f:
         owner, info = path.parent.lstat(), os.fstat(f.fileno())
         if (not stat.S_ISDIR(owner.st_mode) or not stat.S_ISREG(info.st_mode)
                 or any(s.st_uid != os.getuid() or s.st_mode & 0o077 for s in (owner, info))
                 or info.st_size > 1024):
-            raise SwitchrError("Use a private Switchr directory and Codex launch setting.")
+            raise SwitchrError("Use a private Switchr directory and Codex setting.")
         try:
             settings = json.loads(f.read(1025))
         except (ValueError, RecursionError):
             settings = None
+    if not isinstance(settings, dict):
+        raise SwitchrError(f"Invalid Switchr setting in {filename}.")
+    return settings
+
+
+def shared_codex_enabled():
+    """Opt in on the machine running Switchr, never through project settings."""
+    settings = _codex_setting("codex-launch.json")
+    if settings is None:
+        return False
     if settings not in ({"version": 1, "mode": "shared"}, {"version": 1, "mode": "standalone"}):
         raise SwitchrError("Invalid Codex launch setting. Check ~/.config/herdr-switchr/codex-launch.json.")
     return settings["mode"] == "shared"
@@ -1084,6 +1095,52 @@ def managed_codex():
             or info.st_uid != os.getuid() or info.st_mode & 0o022 or not os.access(cli, os.X_OK)):
         raise SwitchrError("Check the installed Codex app-server package and its permissions.")
     return cli
+
+
+def codex_resume_client(managed, root):
+    """Use a pinned two-profile picker only as the TUI on a shared connection."""
+    home = main_home("codex").parent
+    if root not in (home / ".codex", data_dir() / "codex/secondary"):
+        return managed
+    try:
+        pin = _codex_setting("codex-resume.json")
+        if pin is None:
+            return managed
+        release, digest = pin.get("release"), pin.get("sha256")
+        if (set(pin) != {"version", "release", "sha256"} or pin["version"] != 1
+                or not isinstance(release, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", release)
+                or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+            raise ValueError("invalid picker pin")
+        # Keep the native picker in step with Codex. The Herdr overlay
+        # continues to use the current managed package after an upgrade.
+        if not managed.parent.parent.name.startswith(release + "-"):
+            raise ValueError("Codex version changed")
+        # Do not invoke the shell launcher. It inserts --no-daemon. The
+        # client checks the signed-in account and workspace against its own
+        # private profile map before it asks for additional history rows.
+        package = home / ".local/share/codex-shared-resume"
+        folder = package / release / "bin"
+        for directory in (package, folder.parent, folder):
+            info = directory.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077):
+                raise ValueError("insecure picker directory")
+        cli = folder / "codex"
+        for path in (cli, folder / "resume-profiles.json"):
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077):
+                raise ValueError("insecure picker file")
+        if cli.resolve(strict=True) != cli or not os.access(cli, os.X_OK):
+            raise ValueError("invalid picker path")
+        checksum = hashlib.sha256()
+        with cli.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                checksum.update(block)
+        if checksum.hexdigest() != digest:
+            raise ValueError("picker binary changed")
+        return cli
+    except (SwitchrError, OSError, ValueError, RuntimeError) as error:
+        print(f"Switchr: using the standard Codex picker ({error}). Alt+Shift+A opens both accounts.", file=sys.stderr)
+        return managed
 
 
 def verify_control_home(root):
@@ -1129,7 +1186,7 @@ def codex_listener(sock):
     return False
 
 
-def shared_codex_launch(entry, env, args, verified):
+def shared_codex_profile(entry, verified):
     # The daemon owns account credentials and provider settings. A per-process
     # relay cannot be transferred to a service with a different lifetime.
     if entry.get("pending") or verified != (CODEX_ENDPOINTS, None):
@@ -1143,7 +1200,34 @@ def shared_codex_launch(entry, env, args, verified):
         raise SwitchrError("Sign in to this Codex account before opening a shared thread.") from None
     if not stat.S_ISREG(auth.st_mode) or auth.st_uid != os.getuid() or auth.st_mode & 0o077:
         raise SwitchrError("Sign in to the selected Codex profile with a private auth file.")
-    cli = str(managed_codex())
+    return root
+
+
+def codex_history():
+    """Read the two named Switchr profiles on this machine only."""
+    from switchr_history import history
+
+    if not sys.platform.startswith("linux") or not shared_codex_enabled():
+        raise SwitchrError("Enable shared Codex on this Linux or WSL host to use Resume.")
+    profiles = {}
+    for name in ("main", "secondary"):
+        entry = account("codex", name)
+        if not entry or bool(entry.get("main")) != (name == "main") or entry.get("pending"):
+            continue
+        try:
+            verified = validate_profile("codex", entry.get("home"), Path.home(), (), check_listener=True)
+            root = shared_codex_profile(entry, verified)
+            if name == "secondary" and root != data_dir() / "codex/secondary":
+                continue
+            profiles[name] = (root, verify_control_home(root))
+        except (SwitchrError, OSError):
+            continue
+    return history(managed_codex(), profiles, default_name("codex"))
+
+
+def shared_codex_launch(entry, env, args, verified):
+    root = shared_codex_profile(entry, verified)
+    managed = managed_codex()
     sock = verify_control_home(root)
     # Start from the account's home, outside workspace configuration. The
     # managed start is idempotent. Never restart, pair or enable Remote here.
@@ -1152,7 +1236,7 @@ def shared_codex_launch(entry, env, args, verified):
     service_env.update(HOME=str(Path.home()), CODEX_HOME=str(root))
     if not codex_listener(sock):
         try:
-            subprocess.run([cli, "app-server", "daemon", "start"], cwd=Path.home(), env=service_env,
+            subprocess.run([str(managed), "app-server", "daemon", "start"], cwd=Path.home(), env=service_env,
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True)
         except (OSError, subprocess.SubprocessError):
             raise SwitchrError("Could not start this account's Codex app server. Check its installation.") from None
@@ -1163,21 +1247,26 @@ def shared_codex_launch(entry, env, args, verified):
     paper = client_env.pop("HERDR_CODEX_PAPER", None) == "1"
     display = (["-c", 'tui.theme="herdr-paper-v1"'] if paper and
                (root / "themes/herdr-paper-v1.tmTheme").is_file() else [])
-    return [cli, "--remote", "unix://", *display, *args], client_env, entry["name"]
+    client = codex_resume_client(managed, root)
+    return [str(client), "--remote", "unix://", *display, *args], client_env, entry["name"]
 
 
-def prepare_agent(kind, name, args, *, shareable=False, moving=False):
+def prepare_agent(kind, name, args, *, shareable=False, moving=False, shared_main=False):
     # Only Switchr's standard interactive launches and explicit saved UUIDs
     # select this route. Custom CLI flags, including --remote, are never forwarded.
     standard = kind == "codex" and not shareable and not moving and (
         not args or len(args) == 2 and args[0] == "resume" and
         re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", args[1]))
-    shared_server = standard and sys.platform.startswith("linux") and shared_codex_enabled()
+    if shared_main and not (standard and args and sys.platform.startswith("linux")):
+        raise SwitchrError("The shared shortcut requires a specific saved Codex thread.")
+    shared_server = standard and sys.platform.startswith("linux") and (shared_main or shared_codex_enabled())
     if not shared_server and not shareable and kind == "codex" and "--no-daemon" not in args and (
             standard or os.environ.get("SWITCHR_REMOTE") == "1"):
         args = ["--no-daemon", *args]
     _, argv = launch_argv(kind, name, args)
     entry = account(kind, name)
+    if shared_main and not entry.get("main"):
+        raise SwitchrError("The shared shortcut requires the main profile.")
     if kind == "gemini" and not entry.get("main") and (entry.get("pending") or not identity(kind, entry["home"])):
         login(kind, name)
         entry = account(kind, name)
@@ -1239,8 +1328,8 @@ def prepare_shareable_move(kind, source, name, saved, source_env):
     return argv, env
 
 
-def run(kind, name, args, *, shareable=False):
-    argv, env, label = prepare_agent(kind, name, args, shareable=shareable)
+def run(kind, name, args, *, shareable=False, shared_main=False):
+    argv, env, label = prepare_agent(kind, name, args, shareable=shareable, shared_main=shared_main)
     if shareable:
         from powr_session import SessionError, launch
         try:
@@ -2082,9 +2171,11 @@ def move(address, name, *, expected_instance=None):
 def build_parser():
     parser = argparse.ArgumentParser(prog="switchr")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("codex-history", help="list Codex sessions for the Herdr resume picker")
     hooks = sub.add_parser("hooks", help="explicitly install or remove reviewed Gemini status hooks")
     hooks.add_argument("action", choices=("enable", "disable", "migrate"))
     run_cmd = sub.add_parser("run", help="start an agent on an account")
+    run_cmd.add_argument("--shared-main", action="store_true", help="resume a main Codex thread on its app server")
     run_cmd.add_argument("kind", choices=KINDS)
     run_cmd.add_argument("name")
     run_cmd.add_argument("args", nargs=argparse.REMAINDER)
@@ -2145,13 +2236,17 @@ def main(argv=None):
         try:
             if options.command == "shareable":
                 run(kind, name, args, shareable=True)
+            elif getattr(options, "shared_main", False):
+                run(kind, name, args, shared_main=True)
             else:
                 run(options.kind, name, args)
         except (SwitchrError, OSError) as error:
             return f"switchr: {error}"
         return
     try:
-        if options.command == "hooks":
+        if options.command == "codex-history":
+            print(json.dumps(codex_history(), ensure_ascii=False, separators=(",", ":")))
+        elif options.command == "hooks":
             if options.action == "migrate":
                 migrate_hooks()
             else:

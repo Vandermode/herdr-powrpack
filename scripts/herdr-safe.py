@@ -431,6 +431,11 @@ def command(kind, account=None, history=None, shared=False):
             raise ValueError("This thread is still open in a standalone client. No session was stopped.")
         if entry["state"] not in ("ready", "joined"):
             raise ValueError("Check the original thread and the main Codex app server on this machine.")
+        # Use the same verified picker as numbered launches when opted in.
+        # The explicit flag keeps this shortcut on the main server even if
+        # the default launch mode changes between discovery and exec.
+        if (main_home() / ".config/herdr-switchr/codex-resume.json").is_file():
+            return [str(BIN / "herdr-switchr"), "run", "--shared-main", "codex", "main", "--", *extra]
         return [str(shared_client(main_home())), "--remote", "unix://", *extra]
     switchr = str(BIN / "herdr-switchr")
     if kind == "codex":
@@ -538,7 +543,8 @@ def inside(directory, kind, account, history=None, shared=False):
         # Keep display settings, but never inherit another account's auth,
         # endpoint, proxy or config overrides from a long-lived tmux server.
         env = {k: os.environ[k] for k in ("TERM", "COLORTERM", "TMUX", "TMUX_PANE", "TMUX_TMPDIR",
-                                         "LANG", "LC_CTYPE", "PATH", "PWD", "USER", "LOGNAME") if k in os.environ}
+                                         "LANG", "LC_CTYPE", "PATH", "PWD", "USER", "LOGNAME",
+                                         "HERDR_CODEX_PAPER") if k in os.environ}
         env.update(HOME=str(main_home()), CODEX_HOME=str(main_home() / ".codex"))
         os.execve(argv[0], argv, env)
     os.execv(argv[0], argv)

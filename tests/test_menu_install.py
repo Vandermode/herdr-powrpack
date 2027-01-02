@@ -61,7 +61,11 @@ class MenuInstallTest(unittest.TestCase):
         self.assertEqual(saved.read_text(), '{"panels":2}')
         keys = json.loads(self.keys.read_text())
         self.assertEqual(keys["layout:personal"], {"ctrl-shift-a": "mod.open:switchr-new-menu",
+                                                   "alt-shift-a": "mod.open:switchr-resume",
                                                    menu_install.CLOSE_KEY: "switchr-sheet-tabs.close-tab"})
+        resume = self.home / "mods/switchr-resume"
+        self.assertIn('const LOCAL_SWITCHR = "/my helper";', (resume / "main.js").read_text())
+        self.assertTrue((resume / "switchr-machine.js").is_file())
         self.assertEqual(keys["global"]["f7"], "mod.open:new-menu")
         self.assertEqual(json.loads(self.layout.read_text())["content"]["mod"], "switchr-sheet-tabs")
         generated = (self.home / "mods/switchr-new-menu/native-menu.js").read_text()
@@ -69,6 +73,14 @@ class MenuInstallTest(unittest.TestCase):
                      "this.reconnectRows()", "this.useTmux ? this.tmuxTerminal()", "this.modeRow()"):
             self.assertIn(hook, generated)
         self.assertLess(generated.index("this.reconnectRows()"), generated.index(".children(choices.map("))
+
+    def test_custom_resume_key_is_preserved(self):
+        for scope in ("global", "layout:personal"):
+            keys = {scope: {"alt-shift-a": "other.command"}}
+            menu_install.bind_resume(keys, "personal")
+            self.assertEqual(keys[scope]["alt-shift-a"], "other.command")
+            if scope == "global":
+                self.assertNotIn("alt-shift-a", keys["layout:personal"])
 
     def test_concurrent_layout_edit_is_preserved(self):
         def editing(*args):

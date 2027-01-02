@@ -111,6 +111,8 @@ and remove `~/Library/LaunchAgents/dev.herdr.powrpack.agent-notifications.plist`
 In a personal layout using Herdr's standard + menu, enabling Switchr lists the
 active machine's Codex accounts directly in the tab bar's **+** menu.
 Press **Ctrl+Shift+A**, release it, then press the digit beside the account.
+**Alt+Shift+A** opens [Resume Codex](#resume-codex-from-herdr) directly on
+configured Linux hosts and WSL.
 With the two accounts `main` and `secondary`, **1** starts **Codex · main** and
 **2** starts **Codex · secondary**. Claude Code and Gemini (Antigravity) follow
 the machine's Codex accounts. Grok appears after them when its CLI is installed
@@ -611,7 +613,7 @@ a private directory with mode `0700` and the following contents.
 When using the WSL desktop integration, refresh the managed program
 entries with Switchr's **Make default** action if they predate this update.
 The new-menu mod resolves each account independently of those entries.
-The launcher uses the installed managed CLI and `--remote unix://`. It
+The launcher connects with `--remote unix://` and uses the managed CLI by default. It
 starts a missing service on demand. A missing login, a custom provider
 relay or a conflicting socket stops the launch. It never substitutes
 another account. An explicit `--no-daemon` remains a standalone launch.
@@ -626,11 +628,54 @@ threads. Select the other account's connected host to control its threads.
 Account labels are local to each machine. The launcher does not enable
 Remote, pair devices or change an existing thread's owner.
 
+#### Resume Codex from Herdr
+
+Press **Alt+Shift+A** in a personal layout. The picker opens on the active
+machine, including when the terminal is already running an older Codex.
+Search by name, folder, account or thread ID. Use **↑/↓** to select,
+**Tab** to change the account under **Open with**, **Shift+Tab** to toggle
+the current folder and all folders, and **Enter** to open. **Esc** cancels.
+The installer leaves existing shortcut assignments intact.
+
+The left column shows where a conversation was found. **shared** means
+both sign-ins listed the same ID. The picker prefers a live writer, then
+the single listing account, then the configured default. To continue a
+saved thread on the other account, select it under **Open with**. A live
+thread can only be joined through the account already serving it. A
+standalone writer must release its thread first.
+
+Install the updated menu and `switchr.py` with `switchr_history.py` beside
+it on each machine. Use the shared mode above and the remote persistent
+session helper for SSH spaces. The picker asks the installed Codex app
+server for each signed-in profile's own active CLI and desktop threads.
+It merges IDs in memory and passes the selected ID to `resume` in a new
+tab in its original folder. Only the two configured aliases `main` and
+`secondary` participate. The picker keeps no history database. It depends
+on Codex's app-server listing API and resume command, independently of the
+version or behavior of the terminal's built-in `/resume` screen.
+
+**Optional native picker integration.** If you already maintain a trusted
+two-profile Codex TUI build, you may opt into its in-terminal `/resume`
+by placing a private `codex-resume.json` next to `codex-launch.json`.
+Use the verified release and the SHA-256 of that build's executable.
+
+```json
+{"version":1,"release":"0.180.0","sha256":"<64 lowercase hexadecimal digits>"}
+```
+
+The picker executable and its private `resume-profiles.json` must live in
+`~/.local/share/codex-shared-resume/<release>/bin/` with user-only access.
+Keep all profile identifiers on the machine. Switchr checks the pin and
+the installed release before launching that client. Only the official
+managed executable starts the background service. A changed version or
+invalid pin falls back to the stock client. The Herdr shortcut works
+without this optional package. Remove the pin to opt out.
+
 #### Share one Codex thread with desktop and Remote
 
 The optional **Codex · shared** shortcut connects a Herdr terminal to the
 existing Codex app server on the remote Linux host. It uses the default
-`main` profile, the managed Codex binary and the private Unix socket.
+`main` profile, the same client selection and the private Unix socket.
 Use the same host and account in Codex desktop and in ChatGPT's Codex
 Remote view. The original conversation stays on that host. Account filters
 can hide conversations created under a different login.
