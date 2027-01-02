@@ -15,8 +15,8 @@ const list = ok({ sessions: [{ name, attached: false }, { name: name + "!", atta
 const programs = [{ key: "codex", installed: true, run: ["codex"] }];
 const aliases = ok([{ kind: "codex", name: "main" }]);
 
-function fixture() {
-  const space = { id: "remote/proj", active: true, machine: "remote" };
+function fixture(id = "remote/proj") {
+  const space = { id, folder: "/project", active: true, machine: "remote" };
   const commands = [], frames = [], pending = [], ends = [], clicks = new Map();
   let keyDown;
   const receipt = Promise.withResolvers();
@@ -49,7 +49,7 @@ function fixture() {
   const cx = { stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: task => pending.push(task(cx)),
     notify: () => frames.push([menu.tasks.length, menu.agentChoices().length]) };
   menu.init({}, cx);
-  return { menu, tmux, agents, users, space, commands, frames, ends, receipt, clicks,
+  return { menu, cx, tmux, agents, users, space, commands, frames, ends, receipt, clicks,
     click: id => clicks.get(id)({}, cx), key: (key, extra) => keyDown({ key, modifiers: {}, ...extra }, cx),
     done: () => Promise.all(pending) };
 }
@@ -144,4 +144,67 @@ test("changed space or incorrect receipt never removes a row, attached sessions 
     assert.equal(f.menu.tasks.length, 1);
     assert.equal(f.commands.length, 0);
   }
+});
+
+test("S previews the pinned project and Enter joins only an available main thread", async () => {
+  const thread = "12345678-1234-1234-1234-123456789abc";
+  for (const state of ["busy", "offline", "unavailable", "ready", "joined"]) {
+    const f = fixture();
+    f.tmux.resolve(ok({ sessions: [], sharedCodex: { state, thread, folder: "/project", label: "--last" } }));
+    await tick();
+    assert.equal(f.menu.remoteKey("s", f.cx), true);
+    f.menu.render();
+    assert.equal(f.commands.length, 0);
+    f.key("enter", { is_held: true });
+    assert.equal(f.commands.length, 0);
+    f.key("enter");
+    if (state === "ready" || state === "joined") {
+      assert.equal(f.commands.length, 1);
+      assert.equal(f.commands[0][0], "tab.new");
+      assert.equal(f.commands[0][1].folder, "/project");
+      assert.deepEqual([...f.commands[0][1].argv],
+        [...machine.protectedAccount("codex", "main", {}), "--shared", "--resume", thread]);
+    } else {
+      assert.equal(f.commands.length, 0);
+      assert.equal(f.clicks.has("shared-open"), false);
+    }
+  }
+});
+
+test("the shared shortcut rejects foreign spaces, arbitrary IDs and stale menu targets", async () => {
+  const pin = { folder: "/project", state: "ready", thread: "12345678-1234-1234-1234-123456789abc" };
+  for (const change of [{ folder: "/other" }, { thread: "--last" }, { state: "unknown" }]) {
+    const f = fixture();
+    f.tmux.resolve(ok({ sessions: [], sharedCodex: { ...pin, ...change } }));
+    await tick();
+    assert.equal(f.menu.remoteKey("s", f.cx), false);
+  }
+  for (const change of [{ machine: "other" }, { folder: "/other" }, { id: "other" }]) {
+    const f = fixture();
+    f.tmux.resolve(ok({ sessions: [], sharedCodex: pin }));
+    await tick();
+    f.menu.modeRow();
+    f.click("shared-codex");
+    f.menu.render();
+    Object.assign(f.space, change);
+    f.click("shared-open");
+    assert.equal(f.commands.length, 0);
+  }
+});
+
+test("a machine-local space pin overrides a stale folder without leaking into other spaces", async () => {
+  const thread = "12345678-1234-1234-1234-123456789abc";
+  const result = ok({ sessions: [], sharedCodex: { thread, state: "ready", space: "sp123", folder: "/actual" } });
+  const f = fixture("remote/sp123");
+  f.tmux.resolve(result);
+  await tick();
+  assert.equal(f.menu.remoteKey("s", f.cx), true);
+  f.menu.render();
+  f.key("enter");
+  assert.equal(f.commands[0][1].space, "remote/sp123");
+  assert.equal(f.commands[0][1].folder, "/actual");
+  const other = fixture("remote/sp456");
+  other.tmux.resolve(result);
+  await tick();
+  assert.equal(other.menu.remoteKey("s", other.cx), false);
 });

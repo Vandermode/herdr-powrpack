@@ -2,6 +2,7 @@
 """Start and reattach only Herdr-managed sessions on an independent Linux tmux server."""
 import argparse
 import base64
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import re
 import secrets
 import shlex
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -215,6 +217,8 @@ def detached_target(session):
     if len(args) >= 8 and args[-2] == "--resume":
         history_args(kind, args[-1])
         args = args[:-2]
+        if kind == "codex" and alias == "main" and args[-1] == "--shared":
+            args = args[:-1]
     if (len(args) not in (6, 7) or args[:4] != ["/usr/bin/python3", "-I", str(Path(__file__).resolve()), "inside"]
             or not re.fullmatch(r"2f(?:[0-9a-f]{2})*", args[4]) or args[5] != kind
             or (kind == "codex" and args[6:] != [alias])
@@ -317,8 +321,117 @@ def history_args(kind, history):
     raise ValueError("This program cannot reopen a saved conversation.")
 
 
-def command(kind, account=None, history=None):
+def main_home():
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def shared_client(home):
+    """Use the app's managed CLI, never a PATH shim that adds --no-daemon."""
+    package = home / ".codex/packages/app-server-daemon"
+    cli = (package / "current/bin/codex").resolve(strict=True)
+    info = cli.stat()
+    if (not cli.is_relative_to(package / "releases") or not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid() or info.st_mode & 0o022 or not os.access(cli, os.X_OK)):
+        raise ValueError("Unexpected managed Codex executable.")
+    return cli
+
+
+def shared_state(root, thread):
+    # Inspect the listener without starting a daemon or handshaking on every menu open.
+    sock = (root / "app-server-control/app-server-control.sock").resolve(strict=True)
+    for path in (sock, sock.parent):
+        info = path.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Unsafe Codex socket.")
+    if not sock.is_socket():
+        raise ValueError("Missing Codex socket.")
+    with open("/proc/net/unix", errors="replace") as unix:
+        listener = next((f[6] for line in unix if len(f := line.split(None, 7)) == 8
+                         and f[3:6] == ["00010000", "0001", "01"] and f[7].rstrip("\n") == str(sock)), None)
+    if not listener:
+        return "offline"
+
+    # A stale lock *file* is normal. Never unlink it or acquire even a brief
+    # competing lock. Codex remains authoritative if another client races us.
+    lock = root / "thread-writer-locks" / (thread + ".lock")
+    try:
+        info = lock.lstat()
+    except FileNotFoundError:
+        return "ready"
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError("Unexpected Codex lock file.")
+    key = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+    with open("/proc/locks") as locks:
+        for line in locks:
+            fields = line.split()
+            if len(fields) < 6 or fields[5] != key or fields[3] != "WRITE":
+                continue
+            # A second client of the actual listener can join its own writer.
+            for fd in (Path("/proc") / fields[4] / "fd").iterdir():
+                try:
+                    if os.readlink(fd) == f"socket:[{listener}]":
+                        return "joined"
+                except FileNotFoundError:
+                    continue
+            return "busy"
+    return "ready"
+
+
+def shared_entry():
+    """One explicit, private project/thread binding. No server URLs or shell strings."""
+    home = main_home()
+    config = home / ".config/herdr-switchr/shared-codex.json"
+    try:
+        info, parent = config.lstat(), config.parent.lstat()
+        if (not stat.S_ISREG(info.st_mode) or not stat.S_ISDIR(parent.st_mode)
+                or info.st_size > 4096 or any(s.st_uid != os.getuid() or s.st_mode & 0o077
+                                            for s in (info, parent))):
+            return None
+        pin = json.loads(config.read_bytes())
+        if not isinstance(pin, dict) or pin.get("version") != 1:
+            return None
+        folder, thread = pin.get("folder"), pin.get("thread")
+        if (not isinstance(folder, str) or not folder.startswith("/") or not folder.isprintable()
+                or not isinstance(thread, str) or not history_args("codex", thread)):
+            return None
+    except (OSError, ValueError, RecursionError):
+        return None
+
+    entry = dict(folder=folder, thread=thread, state="offline")
+    if "space" in pin:
+        if not isinstance(pin["space"], str) or not re.fullmatch(r"sp[a-zA-Z0-9_-]{1,80}", pin["space"]):
+            return None
+        entry["space"] = pin["space"]
+    root = home / ".codex"
+    try:
+        shared_client(home)
+        # Never read the transcript or create a missing index.
+        with closing(sqlite3.connect((root / "state_5.sqlite").as_uri() + "?mode=ro",
+                                     timeout=.2, uri=True)) as db:
+            row = db.execute("SELECT cwd, name FROM threads WHERE id=? AND archived=0", (thread,)).fetchone()
+        if not row or row[0] != folder:
+            return {**entry, "state": "unavailable"}
+        if isinstance(row[1], str) and row[1].isprintable():
+            entry["label"] = row[1][:100]
+        entry["state"] = shared_state(root, thread)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        pass  # An unavailable optional target must not block the regular menu.
+    return entry
+
+
+def command(kind, account=None, history=None, shared=False):
     extra = history_args(kind, history)
+    if shared:
+        if kind != "codex" or account != "main" or not history:
+            raise ValueError("Shared launch requires a pinned main Codex thread.")
+        entry = shared_entry()
+        if not entry or entry["folder"] != os.getcwd() or entry["thread"] != history:
+            raise ValueError("The shared Codex target changed. Reopen the menu.")
+        if entry["state"] == "busy":
+            raise ValueError("This thread is still open in a standalone client. No session was stopped.")
+        if entry["state"] not in ("ready", "joined"):
+            raise ValueError("Check the original thread and the main Codex app server on this machine.")
+        return [str(shared_client(main_home())), "--remote", "unix://", *extra]
     switchr = str(BIN / "herdr-switchr")
     if kind == "codex":
         if not account or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", account):
@@ -406,11 +519,11 @@ def configure_codex(account):
         print("Could not configure Codex scrolling or colors.", file=sys.stderr)
 
 
-def inside(directory, kind, account, history=None):
+def inside(directory, kind, account, history=None, shared=False):
     # Recheck inside the new pane in case the server changed since discovery.
     check_group("self")
     os.chdir(os.fsdecode(bytes.fromhex(directory)))
-    argv = command(kind, account, history)
+    argv = command(kind, account, history, shared)
     os.environ["PATH"] = f"{BIN}:/usr/local/bin:/usr/bin:/bin"
     os.environ["PWD"] = os.getcwd()
     configure_term()
@@ -421,6 +534,13 @@ def inside(directory, kind, account, history=None):
                 "HC_TERMINAL", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HC_SESSION", "HC_SCOPE"):
         os.environ.pop(key, None)
     status_pipe(kind)
+    if shared:
+        # Keep display settings, but never inherit another account's auth,
+        # endpoint, proxy or config overrides from a long-lived tmux server.
+        env = {k: os.environ[k] for k in ("TERM", "COLORTERM", "TMUX", "TMUX_PANE", "TMUX_TMPDIR",
+                                         "LANG", "LC_CTYPE", "PATH", "PWD", "USER", "LOGNAME") if k in os.environ}
+        env.update(HOME=str(main_home()), CODEX_HOME=str(main_home() / ".codex"))
+        os.execve(argv[0], argv, env)
     os.execv(argv[0], argv)
 
 
@@ -621,8 +741,8 @@ def configure_antigravity_wheel():
         print("Could not tune Antigravity scrolling. Keeping standard wheel handling.", file=sys.stderr)
 
 
-def start(kind, account, history=None):
-    command(kind, account, history)
+def start(kind, account, history=None, shared=False):
+    command(kind, account, history, shared)
     cwd = Path.cwd()
     folder = re.sub(r"[^A-Za-z0-9_-]", "_", cwd.name)[:28] or "home"
     label = kind + ("-" + account if kind == "codex" else "")
@@ -632,6 +752,8 @@ def start(kind, account, history=None):
     args = ["/usr/bin/python3", "-I", str(Path(__file__).resolve()), "inside", os.getcwdb().hex(), kind]
     if account:
         args.append(account)
+    if shared:
+        args.append("--shared")
     if history is not None:
         args.extend(["--resume", history])
     display = display_options()
@@ -730,6 +852,7 @@ def main():
         sub.add_argument("kind")
         sub.add_argument("account", nargs="?")
         sub.add_argument("--resume", metavar="UUID")
+        sub.add_argument("--shared", action="store_true", help="Join the configured main Codex thread")
     args = parser.parse_args()
     if args.action == "install-theme":
         install_theme()
@@ -738,7 +861,7 @@ def main():
         install()
         return
     if args.action == "inside":
-        inside(args.directory, args.kind, args.account, args.resume)
+        inside(args.directory, args.kind, args.account, args.resume, args.shared)
         return
     select_server()
     if args.action == "start-private":
@@ -751,7 +874,10 @@ def main():
         return
     check_server()
     if args.action == "list":
-        print(json.dumps({"sessions": menu_sessions(), "grok": os.access(BIN / "grok", os.X_OK)}))
+        results = {"sessions": menu_sessions(), "grok": os.access(BIN / "grok", os.X_OK)}
+        if entry := shared_entry():
+            results["sharedCodex"] = entry
+        print(json.dumps(results))
     elif args.action == "end-detached":
         print(json.dumps(end_detached(args.name, args.token)))
     elif args.action in ("close-info", "end"):
@@ -765,7 +891,7 @@ def main():
     elif args.action in ("attach", "share"):
         attach(args.name, share=args.action == "share")
     else:
-        start(args.kind, args.account, args.resume)
+        start(args.kind, args.account, args.resume, args.shared)
 
 
 if __name__ == "__main__":

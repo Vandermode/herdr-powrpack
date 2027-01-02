@@ -300,6 +300,92 @@ class SafeTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.detached_target(row)
 
+    def test_shared_codex_pins_project_and_only_joins_the_listener(self):
+        import fcntl
+        import socket
+        import sqlite3
+
+        s = self.safe
+        uid = "12345678-1234-1234-1234-123456789abc"
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener, \
+                patch.object(s, "main_home", return_value=Path(tmp)), patch.object(os, "getcwd", return_value=tmp):
+            home = Path(tmp)
+            root = home / ".codex"
+            pin = home / ".config/herdr-switchr/shared-codex.json"
+            pin.parent.mkdir(parents=True, mode=0o700)
+            pin.write_text(json.dumps(dict(version=1, folder=tmp, thread=uid)))
+            pin.chmod(0o644)
+            self.assertIsNone(s.shared_entry())
+            pin.chmod(0o600)
+            self.assertEqual(s.shared_entry()["state"], "offline")
+            cli = root / "packages/app-server-daemon/releases/test/bin/codex"
+            cli.parent.mkdir(parents=True)
+            cli.touch(mode=0o700)
+            (root / "packages/app-server-daemon/current").symlink_to("releases/test")
+            db = sqlite3.connect(root / "state_5.sqlite")
+            db.execute("CREATE TABLE threads(id TEXT, name TEXT, cwd TEXT, archived INTEGER)")
+            db.execute("INSERT INTO threads VALUES (?, 'Example', ?, 0)", (uid, tmp))
+            db.commit()
+            db.close()
+            sock = root / "app-server-control/app-server-control.sock"
+            sock.parent.mkdir(mode=0o700)
+            listener.bind(str(sock))
+            sock.chmod(0o600)
+            self.assertEqual(s.shared_entry()["state"], "offline")
+            listener.listen()
+            lock = root / "thread-writer-locks" / (uid + ".lock")
+            lock.parent.mkdir()
+            lock.touch()
+            self.assertEqual(s.shared_entry()["state"], "ready")
+            launch = [str(cli), "--remote", "unix://", "resume", uid]
+            self.assertEqual(s.command("codex", "main", uid, True), launch)
+            with lock.open() as fd:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.assertEqual(s.shared_entry()["state"], "joined")
+                self.assertEqual(s.command("codex", "main", uid, True), launch)
+            # A separate writer with no listener must never be evicted, even
+            # if the menu previously reported that the thread was ready.
+            script = ("import fcntl,sys; f=open(sys.argv[1]); fcntl.flock(f,fcntl.LOCK_EX); "
+                      "print('locked',flush=True); sys.stdin.readline()")
+            with subprocess.Popen([sys.executable, "-I", "-c", script, str(lock)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE) as writer:
+                self.assertEqual(writer.stdout.readline(), b"locked\n")
+                self.assertEqual(s.shared_entry()["state"], "busy")
+                with self.assertRaisesRegex(ValueError, "still open"):
+                    s.start("codex", "main", uid, True)
+                self.assertIsNone(writer.poll())
+                self.assertTrue(lock.exists())
+                writer.communicate(b"\n", timeout=3)
+            self.assertEqual(s.shared_entry()["state"], "ready")
+            for kind, account, target in [("codex", "secondary", uid), ("claude", "main", uid),
+                                          ("codex", "main", None), ("codex", "main", uid[:-1] + "0")]:
+                with self.assertRaises(ValueError):
+                    s.command(kind, account, target, True)
+            with patch.object(os, "getcwd", return_value="/elsewhere"), self.assertRaises(ValueError):
+                s.command("codex", "main", uid, True)
+            pin.write_text(json.dumps(dict(version=1, folder=tmp, thread=uid, space="sp123")))
+            self.assertEqual(s.shared_entry()["space"], "sp123")
+            pin.write_text(json.dumps(dict(version=1, folder=tmp, thread=uid, space="remote/sp123")))
+            self.assertIsNone(s.shared_entry())
+            pin.write_text(json.dumps(dict(version=1, folder="/elsewhere", thread=uid)))
+            self.assertEqual(s.shared_entry()["state"], "unavailable")
+            pin.write_text(json.dumps(dict(version=1, folder=tmp, thread="--last")))
+            self.assertIsNone(s.shared_entry())
+
+    def test_shared_detached_launcher_requires_main_and_exact_id(self):
+        s = self.safe
+        self.name = self.name.replace("secondary", "main")
+        row = dict(name=self.name, id="$1", attached=False)
+        prefix = f"/usr/bin/python3 -I {s.__file__} inside 2f746d70 codex main --shared"
+        with patch.object(s, "pane_job", return_value=("32", "701", "95")), \
+                patch.object(subprocess, "check_output") as lookup:
+            lookup.return_value = self.detached(launch=prefix + " --resume 12345678-1234-1234-1234-123456789abc")
+            self.assertEqual(s.detached_target(row)[0]["pid"], 701)
+            for suffix in ("", " --resume --last"):
+                lookup.return_value = self.detached(launch=prefix + suffix)
+                with self.assertRaises(ValueError):
+                    s.detached_target(row)
+
     def test_recovery_binds_exact_core_terminal_server_and_pane(self):
         s = self.safe
         row = dict(name=self.name, id="$2", attached=False)

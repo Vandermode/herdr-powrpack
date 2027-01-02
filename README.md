@@ -590,6 +590,48 @@ To use another account, right-click a reporting agent and select the account.
 Switchr opens a separate persistent tab in the same project and leaves the
 original conversation running. It never types a quit command into tmux.
 
+#### Share one Codex thread with desktop and Remote
+
+The optional **Codex · shared** shortcut connects a Herdr terminal to the
+existing Codex app server on the remote Linux host. It uses the default
+`main` profile, the managed Codex binary and the private Unix socket.
+Use the same host and account in Codex desktop and in ChatGPT's Codex
+Remote view. The original conversation stays on that host. Account filters
+can hide conversations created under a different login.
+
+After installing the menu and Linux helper, create the private file
+`~/.config/herdr-switchr/shared-codex.json` on that host. The directory
+must have mode `0700` and the file mode `0600`. Replace both placeholders
+with the saved thread's absolute project directory and exact UUID.
+
+```json
+{
+  "version": 1,
+  "folder": "/absolute/project/directory",
+  "thread": "12345678-1234-1234-1234-123456789abc"
+}
+```
+
+By default the shortcut matches the space's saved folder. If this differs
+from the current project, add a `"space"` field with the machine-local
+`herdr.space` label from `hc get <terminal> --json` on the host. That
+space ID takes precedence over folder matching. The helper still checks
+the saved thread's actual project and starts there.
+
+In the matching space open **+ → Codex · shared** or press **Ctrl+Shift+A**
+then **S**. Check the title. **In use** means a separate process owns the
+thread. Wait for its jobs to finish, quit that Codex client, and reopen
+the menu. **Keep running** retains the lock. When **Ready** or **Join**
+appears, press **Enter** in the preview to connect. The helper rechecks
+the target and writer before launch. It never stops a client, removes a
+lock, pairs a device or switches accounts. Removing the pin hides this
+shortcut. The usual numbered agent shortcuts keep their own launch paths.
+
+This integration uses the Linux Codex `state_5.sqlite` index and the managed
+app-server layout. A missing server or incompatible index disables the
+shortcut. Desktop and phone access still depend on the server's settings,
+pairing and workspace permissions.
+
 ## For coding agents
 
 From inside a Herdr pane:
