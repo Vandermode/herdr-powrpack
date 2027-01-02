@@ -2,7 +2,7 @@ import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { checking, closeOverlay, exec, focused, props, run, spaces, theme } from "herdr";
 import { protectedAccount, switchrArgv } from "./switchr-machine.js";
-import { accountFor, blocked, matches, validate } from "./history.js";
+import { accountFor, blocked, matches, refreshWriters, validate } from "./history.js";
 
 const LOCAL_SWITCHR = "herdr-switchr";
 const COUNT = 9;
@@ -12,7 +12,7 @@ let keysBound = false;
 
 function age(seconds) {
   const m = Math.floor((Date.now() / 1000 - seconds) / 60);
-  return m < 1 ? "now" : m < 60 ? m + "m" : m < 1440 ? Math.floor(m / 60) + "h" : Math.floor(m / 1440) + "d";
+  return m < 1 ? "now" : m < 60 ? m + "m ago" : m < 1440 ? Math.floor(m / 60) + "h ago" : Math.floor(m / 1440) + "d ago";
 }
 
 export default class Resume extends View {
@@ -30,11 +30,12 @@ export default class Resume extends View {
     this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "Search by title, folder or thread ID…" });
     this.input.on("change", (_e, cx) => {
+      this.cancelOpen();
       this.query = this.input.value();
       this.at = this.top = 0;
       cx.notify();
     });
-    this.input.on("submit", () => this.open(this.results()[this.at]));
+    this.input.on("submit", (_e, cx) => this.open(this.results()[this.at], cx));
     this.input.focus();
     if (checking()) return;
     if (!keysBound) {
@@ -51,6 +52,12 @@ export default class Resume extends View {
         if (response.code !== 0) throw new Error("History unavailable");
         this.data = validate(JSON.parse(response.stdout));
         if (!this.data.rows.some(r => r.folder === this.folder)) this.all = true;
+        // This timer belongs to the popup. Never repeat the full history query.
+        cx.timer.every(2500, cx => {
+          if (this.pending || this.finished || !this.here()) return;
+          const held = this.results().slice(this.top, this.top + COUNT).filter(r => r.writer);
+          if (held.length) this.checkLocks(held, null, cx);
+        });
       } catch {
         this.error = "Could not read Codex history. Check Switchr and the signed-in accounts on this machine.";
       }
@@ -64,6 +71,7 @@ export default class Resume extends View {
   }
 
   scope(all, cx) {
+    this.cancelOpen();
     this.all = all || !this.folder;
     this.at = this.top = 0;
     this.input.focus();
@@ -71,23 +79,72 @@ export default class Resume extends View {
   }
 
   choose(name, cx) {
+    this.cancelOpen();
     this.choice = name;
     this.input.focus();
     cx.notify();
   }
 
-  open(row) {
+  here() {
     const space = spaces().find(s => s.active);
-    if (!row || this.opening || !this.space || space?.id !== this.space || space.folder !== this.origin
-        || (space.machine ?? null) !== this.on) return;
+    return this.space && space?.id === this.space && space.folder === this.origin
+      && (space.machine ?? null) === this.on;
+  }
+
+  cancelOpen() {
+    if (this.pending?.name) this.pending = null;
+    this.problem = "";
+  }
+
+  open(row, cx) {
+    if (!row || this.pending?.name || this.finished || !this.here()) return;
     const name = accountFor(row, this.data, this.choice);
-    if (!this.data.accounts.includes(name) || blocked(row, name)) return;
+    if (this.data.accounts.includes(name)) this.checkLocks([row], name, cx);
+  }
+
+  checkLocks(rows, name, cx) {
+    // Explicit opens supersede any older poll. Never let a poll launch a tab.
+    const request = this.pending = { name };
+    const previous = rows.map(r => r.writer);
+    if (name) cx.notify();
+    cx.spawn(async cx => {
+      let accounts;
+      try {
+        const [command, ...args] = switchrArgv(LOCAL_SWITCHR, this.on, ["codex-writers", ...rows.map(r => r.id)]);
+        const reply = await exec(command, args, { on: this.on, timeout: 4500 });
+        if (this.pending !== request || this.finished) return;
+        if (reply.code !== 0) throw new Error("Lock check failed");
+        accounts = refreshWriters(rows, JSON.parse(reply.stdout));
+      } catch {
+        if (this.pending !== request || this.finished) return;
+        this.pending = null;
+        this.problem = "Lock status unavailable  ·  Enter to retry";
+        cx.notify();
+        return;
+      }
+      this.pending = null;
+      if (!name && !this.problem && rows.every((r, i) => r.writer === previous[i])) return;
+      this.problem = "";
+      const row = rows[0];
+      if (name && this.here() && this.results()[this.at] === row) {
+        if (!accounts.includes(name)) this.problem = "Account unavailable. Reopen Resume Codex.";
+        else if (blocked(row, name)) this.choice = name;
+        else {
+          cx.notify();
+          return this.launch(row, name);
+        }
+      }
+      cx.notify();
+    });
+  }
+
+  launch(row, name) {
     // Pass only verified IDs and profile names as argv. Never send a title
     // or a command string to the currently focused terminal.
     const argv = this.on
       ? [...protectedAccount("codex", name, theme()), "--resume", row.id]
       : switchrArgv(LOCAL_SWITCHR, null, ["run", "codex", name, "--", "resume", row.id]);
-    this.opening = true;
+    this.finished = true;
     closeOverlay(props().overlay);
     run("tab.new", { space: this.space, folder: row.folder, argv,
       name: (this.on ? "tmux · " : "") + "Codex · " + name });
@@ -98,27 +155,28 @@ export default class Resume extends View {
     this.at = Math.max(0, Math.min(this.at, rows.length - 1));
     this.top = Math.max(0, Math.min(this.at, Math.max(this.top, this.at - COUNT + 1), Math.max(0, rows.length - COUNT)));
     const selected = rows[this.at], account = accountFor(selected, this.data, this.choice);
-    const reason = blocked(selected, account);
+    const reason = this.pending?.name ? "Checking lock…" : this.problem || blocked(selected, account);
     const chip = (key, text, active, action) => div().id("history-" + key).h(25).flex_none()
       .px(10).rounded(6).flex().items_center().cursor_pointer().text_size(12)
       .bg(active ? t.selected : t.popover).text_color(active ? t.foreground : t.dim)
       .hover(el => el.bg(t.hover)).on_click((_e, cx) => action(cx)).child(text);
     const row = (r, i) => {
       const source = r.accounts.length > 1 ? "shared" : r.accounts[0];
-      const owner = r.writer === "busy" ? "In use" : r.writer ? "Live · " + r.writer : "";
+      const owner = r.writer === "busy" ? "Locked" : r.writer ? "Locked by " + r.writer : "";
       return h_flex().id("history-" + r.id).h(HEIGHT).items_center().px(10).gap(10).rounded(7)
         .when(i + this.top === this.at, el => el.bg(t.selected))
         .hover(el => el.bg(t.hover)).cursor_pointer().on_click((_e, cx) => {
+          if (this.at !== this.top + i) this.cancelOpen();
           this.at = this.top + i;
           cx.notify();
-          this.open(r);
+          this.open(r, cx);
         })
         .child(div().w(72).flex_none().text_size(11.5).text_color(source === "shared" ? t.dim : t.accent).child(source))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().text_color(t.foreground).child(r.title))
           .child(div().truncate().text_size(10.5).text_color(t.dim).child(r.id.slice(0, 8) + "  ·  " + r.folder)))
         .when(!!owner, el => el.child(div().text_size(11).text_color(t.dim).child(owner)))
-        .child(div().w(34).flex_none().text_right().text_size(11).text_color(t.dim).child(age(r.updated)));
+        .child(div().w(105).flex_none().text_right().text_size(11).text_color(t.dim).child("Updated " + age(r.updated)));
     };
     const empty = this.error || (!this.loaded ? "Reading Codex history…" :
       this.all ? "No matching conversations." : "No matches in this folder. Try All folders.");
@@ -134,12 +192,16 @@ export default class Resume extends View {
       })
       .on_key_down((e, cx) => {
         const key = e.key;
-        if (key === "escape") return closeOverlay(props().overlay);
+        if (key === "escape") {
+          this.finished = true;
+          return closeOverlay(props().overlay);
+        }
         if (key === "down") this.at++;
         else if (key === "up") this.at--;
         else if (key === "pagedown") this.at += COUNT;
         else if (key === "pageup") this.at -= COUNT;
         else return;
+        this.cancelOpen();
         cx.stop_propagation();
         cx.notify();
       })
@@ -156,6 +218,7 @@ export default class Resume extends View {
         .child(div().text_size(11).text_color(t.dim).child(this.loaded ? String(rows.length) + (this.data.limited ? "+" : "") : "")))
       .child(v_flex().id("history-list").h(COUNT * HEIGHT).min_h(0).overflow_hidden()
         .on_scroll_wheel((e, cx) => {
+          this.cancelOpen();
           this.top = Math.max(0, Math.min(this.top - Math.sign(e.delta.y), Math.max(0, rows.length - COUNT)));
           this.at = Math.max(this.top, Math.min(this.at, this.top + COUNT - 1));
           cx.notify();

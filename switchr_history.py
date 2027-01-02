@@ -118,20 +118,20 @@ def _writers(profiles, rows):
     with open("/proc/locks") as table:
         for line in table:
             f = line.split()
-            if len(f) > 5 and f[3] == "WRITE" and f[4].isdigit():
-                locks[f[5]] = f[4]
-    for row in rows:
-        root = profiles[row["accounts"][0]][0]
+            if len(f) > 5 and f[1:4] == ["FLOCK", "ADVISORY", "WRITE"] and f[4].isdigit():
+                major, minor, inode = f[5].split(":")
+                locks[int(major, 16), int(minor, 16), int(inode)] = f[4]
+
+    def owner(folder, uid):
         try:
-            info = (root / "thread-writer-locks" / (row["id"] + ".lock")).lstat()
+            info = (folder / (uid + ".lock")).lstat()
         except FileNotFoundError:
-            continue
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            row["writer"] = "busy"
-            continue
-        pid = locks.get(f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}")
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            return "busy"
+        pid = locks.get((os.major(info.st_dev), os.minor(info.st_dev), info.st_ino))
         if not pid:
-            continue
+            return None
         if pid not in pids:
             pids[pid] = "busy"
             with contextlib.suppress(OSError):
@@ -141,7 +141,25 @@ def _writers(profiles, rows):
                         if target in owners:
                             pids[pid] = owners[target]
                             break
-        row["writer"] = pids[pid]
+        return pids[pid]
+
+    # Both logins normally point to the same lock directory. A listing
+    # account is not necessarily the account serving the conversation.
+    folders = {(root / "thread-writer-locks").resolve() for root, _ in profiles.values()}
+    for row in rows:
+        held = {owner(folder, row["id"]) for folder in folders} - {None}
+        row["writer"] = "busy" if len(held) > 1 else next(iter(held), None)
+
+
+def writer_status(profiles, ids):
+    """Read a bounded page of lock metadata without starting or subscribing to Codex."""
+    if not profiles:
+        raise SwitchrError("No verified Codex profile is available.")
+    if not 1 <= len(ids) <= 16 or any(not THREAD_ID.fullmatch(uid) for uid in ids):
+        raise SwitchrError("Expected up to 16 Codex thread IDs.")
+    rows = [dict(id=uid) for uid in ids]
+    _writers(profiles, rows)
+    return dict(accounts=list(profiles), writers={r["id"]: r["writer"] for r in rows})
 
 
 def history(cli, profiles, default):

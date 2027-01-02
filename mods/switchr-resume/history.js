@@ -1,5 +1,6 @@
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const allowed = name => name === "main" || name === "secondary";
+const validWriter = name => name === null || name === "busy" || allowed(name);
 
 export function validate(data) {
   if (!Array.isArray(data?.accounts) || !data.accounts.length || !data.accounts.every(allowed)
@@ -11,11 +12,24 @@ export function validate(data) {
         || typeof item.title !== "string" || !Number.isFinite(item.updated)
         || !Array.isArray(item.accounts) || item.accounts.length < 1
         || !item.accounts.every(a => data.accounts.includes(a))
-        || (item.writer != null && item.writer !== "busy" && !allowed(item.writer))) {
+        || (item.writer !== undefined && !validWriter(item.writer))) {
       throw new Error("Bad Codex history row");
     }
   }
   return data;
+}
+
+export function refreshWriters(rows, status) {
+  // A missing value or partial response must never clear an existing lock.
+  const writers = status?.writers, accounts = status?.accounts;
+  if (!Array.isArray(accounts) || !accounts.length || !accounts.every(allowed)
+      || !writers || typeof writers !== "object" || Array.isArray(writers)
+      || rows.some(r => !Object.prototype.hasOwnProperty.call(writers, r.id)
+        || !validWriter(writers[r.id]) || (allowed(writers[r.id]) && !accounts.includes(writers[r.id])))) {
+    throw new Error("Incomplete Codex lock status");
+  }
+  for (const row of rows) row.writer = writers[row.id];
+  return accounts;
 }
 
 export function matches(rows, query, folder) {
@@ -39,7 +53,7 @@ export function accountFor(row, data, choice) {
 
 export function blocked(row, account) {
   if (!row) return "";
-  if (row.writer === "busy") return "Open in another client. Finish there first.";
-  if (row.writer && row.writer !== account) return "Already open on " + row.writer + ". Choose that account to join.";
+  if (row.writer === "busy") return "Locked in another client  ·  Auto-refresh on";
+  if (row.writer && row.writer !== account) return "Close on " + row.writer + " to use " + account + "  ·  Auto-refresh on";
   return "";
 }

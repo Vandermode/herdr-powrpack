@@ -638,11 +638,19 @@ the current folder and all folders, and **Enter** to open. **Esc** cancels.
 The installer leaves existing shortcut assignments intact.
 
 The left column shows where a conversation was found. **shared** means
-both sign-ins listed the same ID. The picker prefers a live writer, then
-the single listing account, then the configured default. To continue a
-saved thread on the other account, select it under **Open with**. A live
-thread can only be joined through the account already serving it. A
-standalone writer must release its thread first.
+both sign-ins listed the same ID. The time shows the last conversation
+update. **Locked by main** means the main server holds the write lock,
+even when the agent is idle. Choose **main** to join it. To use
+**secondary**, close the conversation on the clients using main, including
+the desktop or mobile app, and let Codex release it. Closing a Herdr tab
+with **Keep running** leaves its terminal connected.
+
+The picker checks visible locks every 2.5 seconds and checks the selected
+ID again on Enter or click. It keeps an explicit **Open with** choice
+while you wait. Once the lock clears, press **Enter** to resume the
+original thread. A refresh never opens a tab, releases a lock or forks a
+conversation. Without an explicit choice the picker prefers the writer,
+then the single listing account, then the configured default.
 
 Install the updated menu and `switchr.py` with `switchr_history.py` beside
 it on each machine. Use the shared mode above and the remote persistent

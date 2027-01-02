@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accountFor, blocked, matches, validate } from "../mods/switchr-resume/history.js";
+import { accountFor, blocked, matches, refreshWriters, validate } from "../mods/switchr-resume/history.js";
 
 const row = { id: "12345678-1234-1234-1234-123456789012", title: "项目笔记", updated: 0,
   accounts: ["secondary"], folder: "/project" };
@@ -26,5 +26,29 @@ test("only known aliases and exact UUIDs can become command arguments", () => {
   assert.equal(validate(data), data);
   for (const edit of [{ accounts: ["other"] }, { id: "--all" }, { folder: "relative" }]) {
     assert.throws(() => validate({ ...data, rows: [{ ...row, ...edit }] }));
+  }
+});
+
+test("a released lock keeps the chosen login and allows the original ID to resume", () => {
+  const held = { ...row, writer: "main" };
+  const choice = "secondary";
+  assert.match(blocked(held, choice), /main/);
+  refreshWriters([held], { accounts: data.accounts, writers: { [row.id]: null } });
+  assert.equal(held.id, row.id);
+  assert.equal(accountFor(held, data, choice), choice);
+  assert.equal(blocked(held, choice), "");
+  refreshWriters([held], { accounts: data.accounts, writers: { [row.id]: "secondary" } });
+  assert.ok(blocked(held, "main"));
+});
+
+test("an incomplete lock check cannot partially unlock the visible page", () => {
+  const held = { ...row, writer: "main" };
+  const other = { ...row, id: "87654321-1234-1234-1234-123456789012", writer: "busy" };
+  for (const value of [undefined, false, "unknown", "secondary"]) {
+    const writers = { [held.id]: null };
+    if (value !== undefined) writers[other.id] = value;
+    assert.throws(() => refreshWriters([held, other], { accounts: ["main"], writers }));
+    assert.equal(held.writer, "main");
+    assert.equal(other.writer, "busy");
   }
 });

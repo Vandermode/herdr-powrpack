@@ -1203,10 +1203,8 @@ def shared_codex_profile(entry, verified):
     return root
 
 
-def codex_history():
-    """Read the two named Switchr profiles on this machine only."""
-    from switchr_history import history
-
+def codex_history_profiles():
+    """Only the two verified Switchr profiles on this machine can own a joinable writer."""
     if not sys.platform.startswith("linux") or not shared_codex_enabled():
         raise SwitchrError("Enable shared Codex on this Linux or WSL host to use Resume.")
     profiles = {}
@@ -1222,6 +1220,13 @@ def codex_history():
             profiles[name] = (root, verify_control_home(root))
         except (SwitchrError, OSError):
             continue
+    return profiles
+
+
+def codex_history():
+    from switchr_history import history
+
+    profiles = codex_history_profiles()
     return history(managed_codex(), profiles, default_name("codex"))
 
 
@@ -2172,6 +2177,8 @@ def build_parser():
     parser = argparse.ArgumentParser(prog="switchr")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("codex-history", help="list Codex sessions for the Herdr resume picker")
+    writers = sub.add_parser("codex-writers", help="check current Codex writer locks without opening a thread")
+    writers.add_argument("ids", nargs="+")
     hooks = sub.add_parser("hooks", help="explicitly install or remove reviewed Gemini status hooks")
     hooks.add_argument("action", choices=("enable", "disable", "migrate"))
     run_cmd = sub.add_parser("run", help="start an agent on an account")
@@ -2246,6 +2253,10 @@ def main(argv=None):
     try:
         if options.command == "codex-history":
             print(json.dumps(codex_history(), ensure_ascii=False, separators=(",", ":")))
+        elif options.command == "codex-writers":
+            from switchr_history import writer_status
+
+            print(json.dumps(writer_status(codex_history_profiles(), options.ids), separators=(",", ":")))
         elif options.command == "hooks":
             if options.action == "migrate":
                 migrate_hooks()
